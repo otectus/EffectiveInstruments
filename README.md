@@ -152,6 +152,8 @@ Defaults live in `config/effective_instruments/instrument_durability.json` (max 
 
 ## Instrument-Aura Mapping
 
+Using the published Forge build? See the [datapack guide](docs/datapacks.md) to edit or add aura presets, map instruments, and tune durability.
+
 Each instrument can be mapped to specific auras in `config/effective_instruments/instrument_auras.json`. When a player opens an instrument, only its allowed auras appear in the selector, and the default aura is auto-selected.
 
 **Default mappings are generated on first launch** — every GI and EMI instrument is mapped to its unique aura (see the aura table above). All 16 Note Block Instrument variants are also mapped.
