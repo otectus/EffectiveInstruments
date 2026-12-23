@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Earthpulse",
+  "description": "A deep drone that lightens the step of nearby allies",
+  "color": "CC6633",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 204,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:jump_boost",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_earthpulse_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_earthpulse_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:f0278789b04a5391b66678e1"
+  }
+}

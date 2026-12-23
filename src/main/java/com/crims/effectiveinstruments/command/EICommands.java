@@ -39,7 +39,31 @@ public final class EICommands {
                         .then(Commands.literal("reload")
                                 .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> {
-                                    AuraRegistry.reload();
+                                    AuraRegistry.ReloadResult result = AuraRegistry.reload();
+                                    if (!result.success()) {
+                                        // 1.7.0: strict candidate reload — malformed edited data keeps the
+                                        // last valid snapshot; report every offending path.
+                                        ctx.getSource().sendFailure(Component.translatable(
+                                                "command.effectiveinstruments.reload.rejected",
+                                                AuraRegistry.revision()));
+                                        for (String problem : result.problems().subList(0, Math.min(10, result.problems().size()))) {
+                                            ctx.getSource().sendFailure(Component.literal("  " + problem));
+                                        }
+                                        return 0;
+                                    }
+                                    // 1.7.0: row-tolerant rebuild — bad rows are reported, the rest loads.
+                                    for (String problem : result.problems().subList(0, Math.min(10, result.problems().size()))) {
+                                        ctx.getSource().sendSuccess(() -> Component.literal("  problem: " + problem)
+                                                .withStyle(ChatFormatting.RED), true);
+                                    }
+                                    if (result.problems().size() > 10) {
+                                        ctx.getSource().sendSuccess(() -> Component.literal("  … " + (result.problems().size() - 10)
+                                                + " more — see /effectiveinstruments data or the server log").withStyle(ChatFormatting.RED), true);
+                                    }
+                                    for (String skipped : result.skipped().subList(0, Math.min(5, result.skipped().size()))) {
+                                        ctx.getSource().sendSuccess(() -> Component.literal("  skipped " + skipped)
+                                                .withStyle(ChatFormatting.YELLOW), true);
+                                    }
                                     int total = AuraRegistry.getAllPresets().size();
                                     int enabled = AuraRegistry.getEnabledPresets().size();
                                     int mappings = InstrumentAuraMapping.getMappingCount();
@@ -59,7 +83,7 @@ public final class EICommands {
                                 })
                         )
                         .then(Commands.literal("status")
-                                .requires(source -> source.hasPermission(2))
+                                .requires(source -> source.hasPermission(0))
                                 .executes(ctx -> {
                                     if (ctx.getSource().getEntity() instanceof ServerPlayer player) {
                                         return showStatus(ctx.getSource(), player);
@@ -68,6 +92,7 @@ public final class EICommands {
                                     return 0;
                                 })
                                 .then(Commands.argument("player", EntityArgument.player())
+                                        .requires(source -> source.hasPermission(2))
                                         .executes(ctx -> {
                                             ServerPlayer player = EntityArgument.getPlayer(ctx, "player");
                                             return showStatus(ctx.getSource(), player);
@@ -102,10 +127,20 @@ public final class EICommands {
                                     return 0;
                                 })
                         )
-                        .then(Commands.literal("reset-mappings")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> runResetMappings(ctx.getSource()))
+                        .then(PerformanceCommands.resetMappings())
+                        .then(Commands.literal("spells")
+                                .requires(source -> source.hasPermission(0))
+                                .executes(ctx -> SpellDiagnostics.runCatalogSummary(ctx.getSource()))
+                                .then(Commands.literal("list")
+                                        .executes(ctx -> SpellDiagnostics.runCatalogList(ctx.getSource(), 1))
+                                        .then(Commands.argument("page", IntegerArgumentType.integer(1, 100))
+                                                .executes(ctx -> SpellDiagnostics.runCatalogList(ctx.getSource(),
+                                                        IntegerArgumentType.getInteger(ctx, "page")))))
                         )
+                        .then(PerformanceCommands.aura())
+                        .then(PerformanceCommands.mapping())
+                        .then(PerformanceCommands.bard())
+                        .then(PerformanceCommands.data())
                         .then(Commands.literal("npcs")
                                 .requires(source -> source.hasPermission(0))
                                 .then(Commands.literal("adapters")
@@ -145,10 +180,30 @@ public final class EICommands {
             return 1;
         }
         for (PerformerRegistry.PerformerAdapterProvider p : active) {
+            // 1.7.0: installed (active) vs enabled vs performing allowed, per adapter.
+            String adapter = com.crims.effectiveinstruments.performer.NpcPolicy.adapterOf(p.getClass());
+            String key = adapter == null ? p.modId() : adapter;
+            boolean enabled = com.crims.effectiveinstruments.performer.NpcPolicy.adapterEnabled(key);
+            boolean performers = com.crims.effectiveinstruments.performer.NpcPolicy.adapterPerformersAllowed(key);
             source.sendSuccess(() -> Component.literal(
-                    p.modId() + " — " + p.capabilities()
-            ).withStyle(ChatFormatting.GRAY), false);
+                    p.modId() + " — installed, " + (enabled ? "enabled" : "DISABLED")
+                            + ", performers " + (performers ? "allowed" : "off") + " — " + p.capabilities()
+            ).withStyle(enabled ? ChatFormatting.GRAY : ChatFormatting.DARK_GRAY), false);
         }
+        source.sendSuccess(() -> Component.literal(
+                "Tag-driven performers: force_performer, player_proxy_owner, enemy_bard (enemyBards="
+                        + EIServerConfig.safe(EIServerConfig.NPCS_ENEMY_BARDS, false) + "); never_performer vetoes all."
+        ).withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal(
+                "Reserved (no effect yet): " + com.crims.effectiveinstruments.performer.NpcPolicy.RESERVED_KEYS
+                        + "; Recruits diplomacy is not read (respectRecruitsFaction only recognises shared ownership)."
+        ).withStyle(ChatFormatting.DARK_GRAY), false);
+        source.sendSuccess(() -> Component.literal(
+                "Admitted performers: " + com.crims.effectiveinstruments.performer.ai.PerformanceAdmission.admittedCount()
+                        + " (caps: chunk " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_CHUNK, 4)
+                        + ", owner " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_OWNER, 8)
+                        + ", server " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_SERVER, 256) + ")"
+        ).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal(
                 "Total: " + active.size() + " active adapter(s)."
         ).withStyle(ChatFormatting.GREEN), false);
@@ -161,10 +216,10 @@ public final class EICommands {
      * Returns short rows: entityType, uuid, owner, instrument.
      *
      * <p>When {@code includeTargets} is true (via the {@code all} subcommand),
-     * also list Tier-2/3 target-only entities (e.g., MCA villagers) with a
-     * {@code [target]} tag. This addresses the common confusion where users
-     * hand an instrument to an MCA villager expecting her to play — MCA is
-     * target-only by spec §6.8.
+     * also list non-performing target-only entities (such as vanilla villagers
+     * or adapters with performing disabled) with a {@code [target]} tag.
+     * MCA villagers are Tier-1 full performers (with spouse-as-owner targeting)
+     * when {@code npcs.mca.enabled} is true.
      */
     private static int runNpcsList(CommandSourceStack source, int radius, boolean includeTargets) {
         if (!(source.getEntity() instanceof LivingEntity center)) {
@@ -258,7 +313,9 @@ public final class EICommands {
             java.util.Optional<java.util.UUID> ownerUuid =
                     com.crims.effectiveinstruments.performer.OwnerResolver.ownerOf(living);
             source.sendSuccess(() -> Component.literal(
-                    "Resolved owner: " + ownerUuid.map(java.util.UUID::toString).orElse("(none)")
+                    "Resolved owner: " + ownerUuid.map(java.util.UUID::toString).orElse(
+                            com.crims.effectiveinstruments.performer.OwnerResolver.ownershipUnresolved(living)
+                                    ? "(unresolved — protected from offensive spells)" : "(none)")
             ).withStyle(ChatFormatting.GRAY), false);
             // EntityClassificationLoader: shows any JSON override.
             com.crims.effectiveinstruments.data.ClassificationOverride override =
@@ -285,9 +342,29 @@ public final class EICommands {
             return 1;
         }
         IAuraPerformer perf = wrappedStat.orElseGet(wrappedMob::get);
+        String adapterName = PerformerRegistry.wrapWithAdapter(living, perf.tier())
+                .map(PerformerRegistry.Wrapped::adapter).orElse("?");
         source.sendSuccess(() -> Component.literal(
-                "Tier: " + perf.tier()
+                "Adapter: " + adapterName + " | tier: " + perf.tier()
                         + " | uuid: " + living.getUUID()
+        ).withStyle(ChatFormatting.GRAY), false);
+        // 1.7.0: eligible → admitted → actively playing, and the actual inhibition.
+        boolean playable = com.crims.effectiveinstruments.performer.InstrumentEligibility.isPlayable(perf.instrumentStack(), perf.tier());
+        boolean admitted = com.crims.effectiveinstruments.performer.ai.PerformanceAdmission.isAdmitted(living.getUUID());
+        boolean playing = com.crims.effectiveinstruments.aura.AuraManager.isActive(living.getUUID(), level.getGameTime())
+                || com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.isMobileNpcActive(living.getUUID());
+        String why = com.crims.effectiveinstruments.performer.ai.PlayInstrumentGoal.inhibitionOf(living.getUUID());
+        int goals = living instanceof net.minecraft.world.entity.Mob mob
+                ? com.crims.effectiveinstruments.performer.ai.GoalInstaller.goalCount(mob) : 0;
+        source.sendSuccess(() -> Component.literal(
+                "Eligible instrument: " + playable + " | admitted: " + admitted + " | playing: " + playing
+                        + " | EI goals: " + goals + " | targets: "
+                        + com.crims.effectiveinstruments.aura.EffectLedger.activeTargetCount(living.getUUID(), level.getGameTime())
+        ).withStyle(playing ? ChatFormatting.GREEN : ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal(
+                "Last inhibition: " + (why == null ? "(none)" : why)
+                        + " | companion mode: " + com.crims.effectiveinstruments.performer.ai.CompanionSettings
+                        .get(source.getServer()).mode(living.getUUID()).serializedName()
         ).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal(
                 "Owner: " + perf.ownerUuid().map(java.util.UUID::toString).orElse("(none)")
@@ -305,22 +382,7 @@ public final class EICommands {
         source.sendSuccess(() -> Component.literal(
                 "canPerformNow: " + perf.canPerformNow(level)
         ).withStyle(ChatFormatting.GRAY), false);
-        return 1;
-    }
-
-    /**
-     * Nuke-and-rebuild for the instrument-aura mapping file + every marker.
-     * Added in 1.4.8 as a recovery path for users whose mapping got stuck in a
-     * duplicate-offensive state. Preset JSONs are untouched — only the
-     * instrument-to-aura routing table is regenerated.
-     */
-    private static int runResetMappings(CommandSourceStack source) {
-        java.util.List<String> deleted = InstrumentAuraMapping.resetMappings();
-        AuraRegistry.reload();
-        source.sendSuccess(() -> Component.literal(
-                "Instrument-aura mappings reset. Deleted: " + deleted + ". Mappings regenerated: "
-                        + InstrumentAuraMapping.getMappingCount()
-        ).withStyle(ChatFormatting.GREEN), true);
+        SpellDiagnostics.diagnosePerformer(source, perf);
         return 1;
     }
 
@@ -337,7 +399,8 @@ public final class EICommands {
         // diagnosing "nothing fires" can rule out "no backend installed" in
         // a single command instead of poking at logs.
         source.sendSuccess(() -> Component.literal(
-                "Backends: genshin=" + (GenshinInstrumentsCompat.isAvailable() ? "active" : "absent")
+                "Backends: genshin=" + (GenshinInstrumentsCompat.isAvailable()
+                        ? "active (" + GenshinInstrumentsCompat.adapterLabel() + ")" : "absent")
                         + " immersive_melodies=" + (ImmersiveMelodiesCompat.isAvailable() ? "active" : "absent")
         ).withStyle(ChatFormatting.GRAY), false);
         if (!GenshinInstrumentsCompat.isAvailable() && !ImmersiveMelodiesCompat.isAvailable()) {
@@ -383,6 +446,14 @@ public final class EICommands {
                         + " playerCreative=" + player.getAbilities().instabuild
         ).withStyle(ChatFormatting.GRAY), false);
 
+        // Mobile tier. The pre-1.7.0 diagnose dump covered only the stationary
+        // pipeline, so "I picked an aura on my Immersive Melodies instrument and
+        // it still plays the default" had no single-command answer — exactly the
+        // failure the mobile-selection throttle bug produced.
+        if (ImmersiveMelodiesCompat.isAvailable()) {
+            diagnoseMobile(source, player);
+        }
+
         // 1.4.9 (RECS §3.10): symmetric positive-targeting block. Without
         // this, "my regen aura doesn't hit my ally" had no diagnostic surface.
         source.sendSuccess(() -> Component.literal(
@@ -411,7 +482,89 @@ public final class EICommands {
                         + " auraTickInterval=" + EIServerConfig.AURA_TICK_INTERVAL.get()
         ).withStyle(ChatFormatting.GRAY), false);
 
+        // 1.7.0: spell provider, aura→spell resolution, session, cooldowns, fields,
+        // backend activity evidence and the target exclusions around the player.
+        SpellDiagnostics.diagnosePlayer(source, player);
+
         return 1;
+    }
+
+    /**
+     * Mobile-tier half of {@code diagnose}: which IM instrument is held, what
+     * the mapping allows for it, what the player actually has stored as their
+     * selection, and what the resolver ends up choosing. The
+     * stored-vs-resolved pair is the key line — when they disagree, the
+     * selection was rejected somewhere on the way in.
+     */
+    private static void diagnoseMobile(CommandSourceStack source, ServerPlayer player) {
+        source.sendSuccess(() -> Component.literal("--- Mobile tier (Immersive Melodies) ---")
+                .withStyle(ChatFormatting.GOLD), false);
+        source.sendSuccess(() -> Component.literal(
+                "Mobile tier: enabled=" + EIServerConfig.MOBILE_TIER_ENABLED.get()
+                        + " suppressWhenStationaryActive=" + EIServerConfig.SUPPRESS_MOBILE_WHEN_STATIONARY_ACTIVE.get()
+                        + " pulseTicks=" + EIServerConfig.MOBILE_PULSE_INTERVAL_TICKS.get()
+                        + " lingerTicks=" + EIServerConfig.MOBILE_LINGER_TICKS.get()
+        ).withStyle(ChatFormatting.GRAY), false);
+
+        net.minecraft.resources.ResourceLocation heldMobileId = null;
+        for (ItemStack stack : player.getHandSlots()) {
+            if (stack.isEmpty()) continue;
+            net.minecraft.resources.ResourceLocation itemId =
+                    net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.getItem());
+            if (itemId == null) continue;
+            if (MobileInstrumentAuraMapping.hasMapping(itemId)
+                    || "immersive_melodies".equals(itemId.getNamespace())) {
+                heldMobileId = itemId;
+                break;
+            }
+        }
+
+        if (heldMobileId == null) {
+            source.sendSuccess(() -> Component.literal(
+                    "Held mobile instrument: (none) — hold an Immersive Melodies instrument to diagnose selection."
+            ).withStyle(ChatFormatting.YELLOW), false);
+        } else {
+            final net.minecraft.resources.ResourceLocation id = heldMobileId;
+            boolean mapped = MobileInstrumentAuraMapping.hasMapping(id);
+            source.sendSuccess(() -> Component.literal(
+                    "Held mobile instrument: " + id + " mapped=" + mapped
+            ).withStyle(ChatFormatting.GRAY), false);
+
+            List<String> allowedIds = MobileInstrumentAuraMapping.getAllowedAuras(id)
+                    .stream().map(p -> p.id()).toList();
+            source.sendSuccess(() -> Component.literal(
+                    "Allowed mobile auras: " + (allowedIds.isEmpty() ? "(none — picker falls back to all enabled mobile presets)" : allowedIds)
+            ).withStyle(ChatFormatting.GRAY), false);
+
+            var choice = com.crims.effectiveinstruments.aura.AuraSelections.get(player.getServer())
+                    .get(player.getUUID(), com.crims.effectiveinstruments.aura.BuffTier.MOBILE, id);
+            String stored = choice.mode() == com.crims.effectiveinstruments.aura.SelectionMode.EXPLICIT ? choice.auraId()
+                    : choice.mode() == com.crims.effectiveinstruments.aura.SelectionMode.OFF ? null : null;
+            if (choice.mode() == com.crims.effectiveinstruments.aura.SelectionMode.OFF) {
+                source.sendSuccess(() -> Component.literal("Stored choice: Off (practice)")
+                        .withStyle(ChatFormatting.GRAY), false);
+            }
+            var resolved = MobileInstrumentAuraMapping.resolveFor(player.getServer(), player.getUUID(), id);
+            final String storedTxt = stored == null ? "(none — will use default)" : stored;
+            final String resolvedTxt = resolved == null ? "(none)" : resolved.id();
+            source.sendSuccess(() -> Component.literal(
+                    "Stored selection: " + storedTxt + " | resolves to: " + resolvedTxt
+            ).withStyle(stored != null && resolved != null && !stored.equals(resolved.id())
+                    ? ChatFormatting.RED : ChatFormatting.GRAY), false);
+            if (stored != null && resolved != null && !stored.equals(resolved.id())) {
+                source.sendSuccess(() -> Component.literal(
+                        "WARNING: your stored selection was not honored — it is disabled, "
+                                + "lacks mobile-tier support, or is not in the allow-list above."
+                ).withStyle(ChatFormatting.YELLOW), false);
+            }
+        }
+
+        ImmersiveMelodiesAuraHandler.MobileStateView mobile =
+                ImmersiveMelodiesAuraHandler.getView(player.getUUID());
+        source.sendSuccess(() -> Component.literal(
+                "Active mobile aura: " + (mobile == null ? "(none)" : mobile.auraId())
+                        + " targets=" + (mobile == null ? 0 : mobile.affectedTargetCount())
+        ).withStyle(ChatFormatting.GRAY), false);
     }
 
     private static int runDurabilityGet(CommandSourceStack source) {
@@ -469,23 +622,39 @@ public final class EICommands {
     private static void showHelp(CommandSourceStack source) {
         source.sendSuccess(() -> Component.literal("=== Effective Instruments ===")
                 .withStyle(ChatFormatting.GOLD), false);
-        source.sendSuccess(() -> Component.literal("Config dir: " + AuraJsonLoader.getAurasDir().getParent())
-                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("Data: datapacks at data/<namespace>/effectiveinstruments/aura/; optional overrides in "
+                + AuraJsonLoader.getAurasDir().getParent()).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("Commands:")
                 .withStyle(ChatFormatting.WHITE), false);
         source.sendSuccess(() -> Component.literal("  /effectiveinstruments reload   - reload aura presets and mappings")
                 .withStyle(ChatFormatting.GRAY), false);
-        source.sendSuccess(() -> Component.literal("  /effectiveinstruments status   - inspect a player's aura state")
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments status [player] - your performance state (another player's: OP)")
                 .withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("  /effectiveinstruments durability {get|set <n>|repair} - inspect or edit held instrument durability (OP)")
                 .withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("  /effectiveinstruments diagnose - dump pipeline state (why isn't my aura firing?)")
                 .withStyle(ChatFormatting.GRAY), false);
-        source.sendSuccess(() -> Component.literal("  /effectiveinstruments reset-mappings - delete + regenerate the instrument-aura mapping (OP)")
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments reset-mappings [stationary|mobile] [preview|confirm|restore] - back up and remove the config mapping override (OP)")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments aura [default|off|<aura>] - inspect or choose the held instrument's aura")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments mapping ... - inspect, preview, apply, undo and export instrument mappings (OP)")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments bard <entity> [info|mode|play|aura] - control a companion bard (owner or OP)")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments data - where aura data came from and what was rejected (OP)")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments spells [list [page]] - spell provider + aura/spell catalog")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments npcs adapters - list discovered NPC compat adapters")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments npcs list [radius] [all] - list nearby NPC performers (and targets)")
+                .withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("  /effectiveinstruments npcs diagnose <entity> - dump one entity's performer/target view")
                 .withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("  /effectiveinstruments help     - this message")
                 .withStyle(ChatFormatting.GRAY), false);
-        source.sendSuccess(() -> Component.literal("Debug logging: " + (EIServerConfig.DEBUG_MODE.get() ? "on" : "off"))
+        source.sendSuccess(() -> Component.literal("Debug logging: " + (EIServerConfig.safe(EIServerConfig.DEBUG_MODE, false) ? "on" : "off"))
                 .withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("Toggle debug via server config (config/effective_instruments/server.toml → debugMode)")
                 .withStyle(ChatFormatting.DARK_GRAY), false);
@@ -506,6 +675,14 @@ public final class EICommands {
         source.sendSuccess(
                 () -> Component.translatable("command.effectiveinstruments.status.header"),
                 false);
+        // 1.7.0: the same summary the status indicator shows.
+        var perf = com.crims.effectiveinstruments.aura.PerformanceStatusTracker.compute(player);
+        source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.status.phase",
+                perf.phase.name().toLowerCase(java.util.Locale.ROOT), perf.notes, perf.threshold, perf.targets), false);
+        if (state != null) {
+            source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.status.mode",
+                    state.getMode().serializedName(), state.getReason().name().toLowerCase(java.util.Locale.ROOT)), false);
+        }
 
         // Stationary block
         if (state != null) {

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Bulwark Fanfare",
+  "description": "Triumphant brass fortifies and shields nearby allies",
+  "color": "CC8800",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 13,
+  "effects": [
+    {
+      "effect": "minecraft:resistance",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:absorption",
+      "amplifier": 1
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_bulwark_fanfare.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_bulwark_fanfare_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:c1df151082ae1b763bcfe331"
+  }
+}

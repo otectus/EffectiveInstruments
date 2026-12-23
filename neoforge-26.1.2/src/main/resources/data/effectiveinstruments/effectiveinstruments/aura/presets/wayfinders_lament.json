@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Wayfinder's Lament",
+  "description": "A sour banjo-twang disorients and slows nearby foes",
+  "color": "4A3A1A",
+  "enabled": true,
+  "durationTicks": 100,
+  "radius": -1,
+  "sortOrder": 329,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:nausea",
+      "amplifier": 1
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 1
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_wayfinders_lament.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_wayfinders_lament_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:e961a4fb4749edeb06f55d40"
+  }
+}

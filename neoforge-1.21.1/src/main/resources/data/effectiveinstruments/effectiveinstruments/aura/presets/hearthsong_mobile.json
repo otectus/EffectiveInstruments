@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Hearthsong",
+  "description": "Hearth-warm tones mend nearby allies and ward off flame",
+  "color": "CC4466",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 203,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:regeneration",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:fire_resistance",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_hearthsong_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_hearthsong_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:fbd0c614e9e8c4264aa6855e"
+  }
+}

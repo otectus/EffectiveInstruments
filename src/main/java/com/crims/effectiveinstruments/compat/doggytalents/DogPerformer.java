@@ -79,7 +79,9 @@ public final class DogPerformer implements IAuraPerformer {
         if (!EIServerConfig.NPCS_ENABLED.get()) return false;
         if (!EIServerConfig.NPCS_ALLOW_PERFORMERS.get()) return false;
         if (DoggyTalentsReflection.isInCombatState(dog)) return false;
-        if (!DoggyTalentsReflection.isDocileOrSitting(dog)) return false;
+        // 1.7.0: honour npcs.doggytalents.requireSittingOrDocile (was always enforced).
+        if (com.crims.effectiveinstruments.performer.NpcPolicy.dogRequireSittingOrDocile()
+                && !DoggyTalentsReflection.isDocileOrSitting(dog)) return false;
         if (EIServerConfig.NPCS_REQUIRE_OWNER_ONLINE.get()) {
             MinecraftServer srv = level.getServer();
             if (srv == null) return false;
@@ -93,7 +95,6 @@ public final class DogPerformer implements IAuraPerformer {
         ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
         if (id == null) return false;
         if (tier == PerformerTier.MOBILE) return MobileInstrumentAuraMapping.hasMapping(id);
-        String ns = id.getNamespace();
-        return "genshinstrument".equals(ns) || "evenmoreinstruments".equals(ns);
+        return com.crims.effectiveinstruments.performer.InstrumentEligibility.isStationaryInstrument(stack, id);
     }
 }

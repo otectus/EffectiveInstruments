@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Fathomless Pull",
+  "description": "Deep resonance drags nearby foes into dizzying currents",
+  "color": "1F3A5A",
+  "enabled": true,
+  "durationTicks": 120,
+  "radius": -1,
+  "sortOrder": 309,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:nausea",
+      "amplifier": 1
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_fathomless_pull.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_fathomless_pull_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:8cb6061d8677491afc8974c6"
+  }
+}

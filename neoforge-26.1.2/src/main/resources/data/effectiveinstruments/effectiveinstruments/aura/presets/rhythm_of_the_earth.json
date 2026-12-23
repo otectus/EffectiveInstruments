@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Rhythm of the Earth",
+  "description": "Primal beats hasten the hands and spring the step of nearby allies",
+  "color": "CC6633",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 6,
+  "effects": [
+    {
+      "effect": "minecraft:haste",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:jump_boost",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_rhythm_of_the_earth.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_rhythm_of_the_earth_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:440ae4a65e2ad9e18a5b2a0c"
+  }
+}

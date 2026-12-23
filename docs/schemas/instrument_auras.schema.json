@@ -7,7 +7,7 @@
   "properties": {
     "schemaVersion": {
       "type": "integer",
-      "description": "Schema version. Current: 1. Files with a newer version than the running mod supports are rejected.",
+      "description": "Schema version. Current: 2 (generated since 1.6.0; the format is unchanged in 1.7.0, whose loader accepts versions up to 3). Files with a newer version than the running mod supports are rejected.",
       "minimum": 1,
       "default": 1
     }

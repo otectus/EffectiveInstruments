@@ -28,8 +28,15 @@ public final class PehkuiCompat {
             return;
         }
         available = true;
-        PerformerRadiusModifier.Registry.register((performer, base) ->
-                base * PehkuiReflection.getBaseScale(performer.entity()));
+        // 1.7.0: honours npcs.pehkui.respectScaleForRadius, ignores non-finite
+        // scales and bounds the factor; players are never scaled (the applicator
+        // only consults modifiers for NPC performers).
+        PerformerRadiusModifier.Registry.register((performer, base) -> {
+            if (!com.crims.effectiveinstruments.performer.NpcPolicy.pehkuiRespectScale()) return base;
+            float scale = PehkuiReflection.getBaseScale(performer.entity());
+            if (!Float.isFinite(scale) || scale <= 0f) return base;
+            return base * Math.max(0.1, Math.min(8.0, scale));
+        });
         EffectiveInstrumentsMod.LOGGER.info("EI Pehkui adapter active (radius scales with BASE)");
     }
 

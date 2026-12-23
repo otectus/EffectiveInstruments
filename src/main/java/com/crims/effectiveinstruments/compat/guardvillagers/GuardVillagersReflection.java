@@ -29,7 +29,10 @@ import java.util.UUID;
  */
 final class GuardVillagersReflection {
 
-    static final String GUARD_CLASS_FQN = "tallestegg.guardvillagers.entities.Guard";
+    static final String[] GUARD_CLASS_FQN_CANDIDATES = {
+            "tallestegg.guardvillagers.entities.Guard",
+            "tallestegg.guardvillagers.common.entities.Guard"
+    };
 
     @Nullable private static volatile Class<?> guardClass;
     @Nullable private static volatile Method getOwnerIdMethod;
@@ -40,9 +43,13 @@ final class GuardVillagersReflection {
     static synchronized boolean tryResolve() {
         if (resolved) return guardClass != null;
         resolved = true;
-        try {
-            guardClass = Class.forName(GUARD_CLASS_FQN);
-        } catch (ClassNotFoundException e) {
+        for (String fqn : GUARD_CLASS_FQN_CANDIDATES) {
+            try {
+                guardClass = Class.forName(fqn);
+                break;
+            } catch (ClassNotFoundException ignored) {}
+        }
+        if (guardClass == null) {
             return false;
         }
         getOwnerIdMethod    = resolveMethod(guardClass, "getOwnerId");

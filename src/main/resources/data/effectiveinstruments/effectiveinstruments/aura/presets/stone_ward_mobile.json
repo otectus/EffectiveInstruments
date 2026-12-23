@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Stone Ward",
+  "description": "A low drone saps the digging strength of nearby foes",
+  "color": "5A3A1F",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 404,
+  "polarity": "negative",
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": false,
+  "effects": [
+    {
+      "effect": "minecraft:mining_fatigue",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_stone_ward_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_stone_ward_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:39a6613d6c727141ab572003"
+  }
+}

@@ -14,5 +14,6 @@ import java.util.UUID;
  */
 public final class GuardVillagersOwnerProvider implements OwnerProvider {
     @Override public boolean appliesTo(LivingEntity e) { return GuardVillagersReflection.isGuard(e); }
-    @Override public Optional<UUID> ownerOf(LivingEntity e) { return GuardVillagersReflection.ownerUuid(e); }
+    /** 1.7.0: same rule as the performer side (explicit owner, then nearby hero). */
+    @Override public Optional<UUID> ownerOf(LivingEntity e) { return GuardPerformer.effectiveOwner(e); }
 }

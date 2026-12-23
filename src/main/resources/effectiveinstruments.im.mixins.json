@@ -1,0 +1,14 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.crims.effectiveinstruments.compat.immersivemelodies.mixin",
+  "plugin": "com.crims.effectiveinstruments.compat.immersivemelodies.mixin.ImHookPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "effectiveinstruments.refmap.json",
+  "mixins": [
+    "NoteBroadcastRequestMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

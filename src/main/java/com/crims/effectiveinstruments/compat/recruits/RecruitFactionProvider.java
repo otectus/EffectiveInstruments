@@ -37,6 +37,12 @@ public final class RecruitFactionProvider implements FactionProvider {
     }
 
     @Override public FactionRelationship relationship(LivingEntity a, LivingEntity b) {
+        // 1.7.0: npcs.recruits.respectRecruitsFaction = false disables this provider.
+        // Only shared ownership is recognised: Recruits' diplomacy (team relations)
+        // is not read in this version and is reported as unavailable in diagnostics.
+        if (!com.crims.effectiveinstruments.performer.NpcPolicy.recruitsRespectFaction()) {
+            return FactionRelationship.UNKNOWN;
+        }
         // Phase 2: same-owner → ALLY; cross-owner → UNKNOWN (TargetClassifier
         // falls through to owner/team buckets which already handle "different
         // owners means not-an-ally" via OTHER_PLAYER_PET).

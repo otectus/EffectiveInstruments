@@ -27,7 +27,12 @@ Dependencies/
 
 # Runtime
 run/
+run-gametest/
+run-gametest-irons/
+run-gametest-backends/
+run-gametest-legacy/
 logs/
+bin/
 
 # Stray build artifacts
 /META-INF/

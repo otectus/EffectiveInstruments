@@ -31,7 +31,14 @@ public final class TargetingProfiles {
     /** Stationary-tier offensive aura profile. */
     public static TargetingProfile offensive() {
         EnumSet<EntityCategory> allowed = EnumSet.noneOf(EntityCategory.class);
-        if (EIServerConfig.OFFENSIVE_INCLUDE_ALL_NON_PETS.get()) {
+        EIServerConfig.OffensivePreset preset = EIServerConfig.safe(EIServerConfig.OFFENSIVE_PRESET,
+                EIServerConfig.OffensivePreset.FROM_FLAGS);
+        if (preset == EIServerConfig.OffensivePreset.HOSTILES_ONLY) {
+            // 1.7.0: hostile mobs only — players, pets, villagers, golems and passive
+            // mobs (bats, snow golems, neutral animals) are spared.
+            allowed.add(EntityCategory.HOSTILE_MOB);
+        } else if (preset == EIServerConfig.OffensivePreset.BROAD
+                || EIServerConfig.OFFENSIVE_INCLUDE_ALL_NON_PETS.get()) {
             // 1.4.8 default: hit everything except pets. The musician and their
             // own pets are already excluded for offensive by AuraApplicator's
             // polarity-enforced pet/self check; other-player-pets get excluded

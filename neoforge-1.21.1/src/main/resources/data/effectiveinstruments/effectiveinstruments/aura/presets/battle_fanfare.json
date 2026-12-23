@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Battle Fanfare",
+  "description": "A concussive war beat weakens and slows nearby foes",
+  "color": "7A1F1F",
+  "enabled": true,
+  "durationTicks": 80,
+  "radius": -1,
+  "sortOrder": 303,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 1
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_battle_fanfare.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_battle_fanfare_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:8c90692f9d8d33ef787d3c28"
+  }
+}

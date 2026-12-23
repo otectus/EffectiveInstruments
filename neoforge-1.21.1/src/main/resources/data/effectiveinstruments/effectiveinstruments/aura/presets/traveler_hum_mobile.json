@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Traveler's Hum",
+  "description": "A traveling tune brings nearby allies luck and a light step",
+  "color": "D4A574",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 201,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:luck",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:jump_boost",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_traveler_hum_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_traveler_hum_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:f5a6da55e32452a65df9ca21"
+  }
+}

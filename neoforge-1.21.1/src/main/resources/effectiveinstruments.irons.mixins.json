@@ -1,0 +1,25 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.crims.effectiveinstruments.compat.irons_spellbooks.mixin",
+  "plugin": "com.crims.effectiveinstruments.compat.irons_spellbooks.mixin.IronsHookPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "AoeEntityMixin",
+    "HealingAoeMixin",
+    "EarthquakeAoeMixin",
+    "PoisonSplashMixin",
+    "PoisonCloudMixin",
+    "FrostwaveSpellMixin",
+    "HeatSurgeSpellMixin",
+    "ShockwaveSpellMixin",
+    "FortifySpellMixin",
+    "CleanseSpellMixin",
+    "MagicManagerMixin",
+    "CameraShakeManagerMixin",
+    "FieldTickPresentationMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

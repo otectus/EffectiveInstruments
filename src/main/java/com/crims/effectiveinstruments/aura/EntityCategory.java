@@ -40,7 +40,15 @@ public enum EntityCategory {
     VILLAGER,
     IRON_GOLEM,
     PASSIVE_MOB,
-    HOSTILE_MOB;
+    HOSTILE_MOB,
+    /**
+     * 1.7.0: genuine exclusion. Produced by the {@code effective_instruments:ignore}
+     * entity tag and the {@code IGNORE} adapter hint. Never part of a targeting
+     * profile, so an ignored entity is neither buffed nor attacked — pre-1.7.0 both
+     * mapped to {@link #HOSTILE_MOB}, which offensive profiles include. Appended last
+     * so the priority order of the eight original buckets is unchanged.
+     */
+    IGNORED;
 
     /**
      * 1.6.0: performer-aware overload. Routes through {@link TargetClassifier}
@@ -93,7 +101,11 @@ public enum EntityCategory {
         if (entity instanceof IronGolem) return IRON_GOLEM;
 
         // Animals + water animals that aren't tamed fall into passive.
-        if (entity instanceof Animal || entity instanceof WaterAnimal) return PASSIVE_MOB;
+        // 1.7.0: bats (ambient creatures) and snow golems are passive, like the
+        // published 1.6.0 classifier; shulkers (also golems) stay hostile.
+        if (entity instanceof Animal || entity instanceof WaterAnimal
+                || entity instanceof net.minecraft.world.entity.ambient.AmbientCreature
+                || entity instanceof net.minecraft.world.entity.animal.SnowGolem) return PASSIVE_MOB;
 
         // Extra pet types — once we've ruled out tame-by-anyone, treat them as
         // passive rather than hostile. Admins who allowlist these usually mean

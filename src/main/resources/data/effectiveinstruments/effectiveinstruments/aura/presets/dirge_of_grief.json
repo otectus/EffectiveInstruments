@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Dirge of Grief",
+  "description": "A sorrowful strain withers and sickens nearby foes",
+  "color": "4A2A3A",
+  "enabled": true,
+  "durationTicks": 120,
+  "radius": -1,
+  "sortOrder": 314,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:wither",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:nausea",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_dirge_of_grief.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_dirge_of_grief_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:291434ebb1f936c1ccdcf559"
+  }
+}

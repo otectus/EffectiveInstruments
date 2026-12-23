@@ -128,19 +128,67 @@ public final class PerformerRegistry {
         if (e instanceof ServerPlayer sp) {
             return Optional.of(new PlayerPerformer(sp, tier));
         }
+        return wrapWithAdapter(e, tier).map(Wrapped::performer);
+    }
+
+    /** A wrapped NPC performer and the adapter that claimed it. */
+    public record Wrapped(IAuraPerformer performer, String adapter) {}
+
+    /**
+     * 1.7.0: wrap an NPC, honouring {@link NpcPolicy} (framework, per-adapter enabled
+     * and performer switches). Adapters are tried in their deterministic service order;
+     * the first that claims the entity wins and is reported in diagnostics.
+     */
+    public static Optional<Wrapped> wrapWithAdapter(LivingEntity e, PerformerTier tier) {
+        if (e instanceof ServerPlayer) return Optional.empty();
+        // 1.7.0: never_performer vetoes every adapter (handoff §4).
+        if (EITags.is(e.getType(), EITags.NEVER_PERFORMER)) return Optional.empty();
+        if (!NpcPolicy.performersAllowed()) return Optional.empty();
         List<PerformerAdapterProvider> snapshot;
         synchronized (PerformerRegistry.class) { snapshot = List.copyOf(ACTIVE); }
         for (PerformerAdapterProvider provider : snapshot) {
+            String adapter = NpcPolicy.adapterOf(provider.getClass());
+            if (adapter == null) adapter = provider.modId();
+            if (!NpcPolicy.adapterPerformersAllowed(adapter)) continue;
             try {
                 Optional<IAuraPerformer> wrapped = provider.wrap(e, tier);
-                if (wrapped.isPresent()) return wrapped;
+                if (wrapped.isPresent()) return Optional.of(new Wrapped(wrapped.get(), adapter));
             } catch (Throwable t) {
                 EffectiveInstrumentsMod.LOGGER.warn(
                         "EI performer adapter {} threw during wrap of {}",
                         provider.modId(), e.getType(), t);
             }
         }
+        // Tag-driven performers (force_performer, player_proxy_owner, enemy_bard).
+        if (e instanceof net.minecraft.world.entity.Mob mob) {
+            Optional<GenericPerformer.Kind> kind = GenericPerformer.kindOf(e);
+            if (kind.isPresent()) {
+                return Optional.of(new Wrapped(new GenericPerformer(mob, tier, kind.get()),
+                        kind.get().name().toLowerCase(java.util.Locale.ROOT)));
+            }
+        }
         return Optional.empty();
+    }
+
+    /**
+     * True when some active adapter recognises {@code e} as one of its NPCs (regardless
+     * of performer switches) — used for {@code npcs.allowTargets}.
+     */
+    public static boolean isAdapterNpc(LivingEntity e) {
+        if (e instanceof ServerPlayer) return false;
+        List<PerformerAdapterProvider> snapshot;
+        synchronized (PerformerRegistry.class) { snapshot = List.copyOf(ACTIVE); }
+        for (PerformerAdapterProvider provider : snapshot) {
+            String adapter = NpcPolicy.adapterOf(provider.getClass());
+            if (adapter == null) adapter = provider.modId();
+            if (!NpcPolicy.adapterEnabled(adapter)) continue;
+            try {
+                if (provider.wrap(e, PerformerTier.STATIONARY).isPresent()) return true;
+            } catch (Throwable ignored) {
+                // reported by wrap()
+            }
+        }
+        return GenericPerformer.kindOf(e).isPresent();
     }
 
     /** Used by {@code /effectiveinstruments npcs adapters}. */

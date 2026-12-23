@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Bellwether Rot",
+  "description": "A tolling pling blinds and dulls the arms of nearby foes",
+  "color": "3A2A3A",
+  "enabled": true,
+  "durationTicks": 100,
+  "radius": -1,
+  "sortOrder": 330,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:blindness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:mining_fatigue",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_bellwether_rot.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_bellwether_rot_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:ca5dc24cd573e170901a9e3e"
+  }
+}

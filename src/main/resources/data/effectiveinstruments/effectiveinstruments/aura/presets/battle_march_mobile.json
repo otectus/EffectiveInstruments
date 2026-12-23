@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Battle March",
+  "description": "A droning march saps and disorients nearby foes",
+  "color": "7A1F1F",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 405,
+  "polarity": "negative",
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": false,
+  "effects": [
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:nausea",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_battle_march_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_battle_march_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:c6ed9fdd6dd23ea4eaa9788d"
+  }
+}

@@ -55,13 +55,44 @@ final class IronsSpellbooksReflection {
         return magicSummonClass != null && magicSummonClass.isInstance(e);
     }
 
+    static boolean isMagicSummonEntity(Entity e) {
+        return magicSummonClass != null && magicSummonClass.isInstance(e);
+    }
+
+    /**
+     * Live owner via {@code getSummoner()}; 1.7.0: falls back to the bounded
+     * last-known relation when the live lookup fails (owner unloaded / elsewhere),
+     * and records every successful lookup there.
+     */
     static Optional<UUID> ownerUuid(LivingEntity summon) {
-        if (getSummonerMethod == null) return Optional.empty();
+        UUID live = liveOwner(summon);
+        if (live != null) {
+            if (IronsSpellbooksCompat.ownershipCacheActive()) IronsOwnershipCache.remember(summon.getUUID(), live);
+            return Optional.of(live);
+        }
+        if (IronsSpellbooksCompat.ownershipCacheActive()) {
+            return Optional.ofNullable(IronsOwnershipCache.lastKnown(summon.getUUID()));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * True when the summon's owner can be resolved by neither the live lookup nor the
+     * last-known relation. Offensive spell targeting protects such summons rather
+     * than guessing they are enemies.
+     */
+    static boolean ownershipUnresolved(LivingEntity summon) {
+        return isMagicSummon(summon) && ownerUuid(summon).isEmpty();
+    }
+
+    @javax.annotation.Nullable
+    private static UUID liveOwner(LivingEntity summon) {
+        if (getSummonerMethod == null) return null;
         try {
             Object result = getSummonerMethod.invoke(summon);
-            if (result instanceof LivingEntity le) return Optional.of(le.getUUID());
+            if (result instanceof LivingEntity le) return le.getUUID();
         } catch (Throwable ignored) {}
-        return Optional.empty();
+        return null;
     }
 
     /** Iron's summons are timer-bound — combat veto is target/last-hurt only here. */

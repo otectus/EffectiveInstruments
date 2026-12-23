@@ -49,12 +49,19 @@ public final class GuardPerformer implements IAuraPerformer {
     @Override public LivingEntity entity() { return guard; }
 
     @Override public Optional<UUID> ownerUuid() {
+        return effectiveOwner(guard);
+    }
+
+    /**
+     * 1.7.0: one owner rule for the guard as performer and as target — the explicit
+     * owner, else the nearest Hero of the Village player within
+     * {@code npcs.guardvillagers.heroPlayerRadius}.
+     */
+    static Optional<UUID> effectiveOwner(LivingEntity guard) {
         Optional<UUID> direct = GuardVillagersReflection.ownerUuid(guard);
         if (direct.isPresent()) return direct;
-        // Hero-of-the-Village fallback per spec §6.2: ask a server-level call site to look up.
-        // Cheap enough to do per-tick because the underlying query is a bounded AABB scan.
         if (guard.level() instanceof ServerLevel sl) {
-            ServerPlayer hero = findNearbyHero(sl);
+            ServerPlayer hero = findNearbyHero(guard, sl);
             if (hero != null) return Optional.of(hero.getUUID());
         }
         return Optional.empty();
@@ -70,6 +77,12 @@ public final class GuardPerformer implements IAuraPerformer {
         ItemStack off = guard.getItemInHand(InteractionHand.OFF_HAND);
         if (isPlayableInstrument(off)) return off;
         return ItemStack.EMPTY;
+    }
+
+    @Override public InteractionHand instrumentHand() {
+        ItemStack main = guard.getItemInHand(InteractionHand.MAIN_HAND);
+        return !isPlayableInstrument(main) && isPlayableInstrument(guard.getItemInHand(InteractionHand.OFF_HAND))
+                ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
     }
 
     @Override public Optional<ResourceLocation> selectedAuraId() {
@@ -102,13 +115,14 @@ public final class GuardPerformer implements IAuraPerformer {
         if (tier == PerformerTier.MOBILE) {
             return MobileInstrumentAuraMapping.hasMapping(id);
         }
-        String ns = id.getNamespace();
-        return "genshinstrument".equals(ns) || "evenmoreinstruments".equals(ns);
+        return com.crims.effectiveinstruments.performer.InstrumentEligibility.isStationaryInstrument(stack, id);
     }
 
     @javax.annotation.Nullable
-    private ServerPlayer findNearbyHero(ServerLevel sl) {
-        double radius = EIServerConfig.NPCS_OWNER_NEARBY_RADIUS.get();
+    private static ServerPlayer findNearbyHero(LivingEntity guard, ServerLevel sl) {
+        // 1.7.0: the guard-specific hero radius (npcs.guardvillagers.heroPlayerRadius),
+        // not the general owner radius.
+        double radius = EIServerConfig.safe(EIServerConfig.NPCS_GUARDVILLAGERS_HERO_RADIUS, 24);
         double bestSq = radius * radius;
         ServerPlayer best = null;
         for (Player p : sl.players()) {

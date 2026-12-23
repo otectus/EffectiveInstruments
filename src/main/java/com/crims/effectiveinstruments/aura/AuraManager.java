@@ -8,440 +8,693 @@ import com.crims.effectiveinstruments.particle.AuraNoteParticleOptions;
 import com.crims.effectiveinstruments.performer.IAuraPerformer;
 import com.crims.effectiveinstruments.performer.PerformerTier;
 import com.crims.effectiveinstruments.performer.PlayerPerformer;
+import com.crims.effectiveinstruments.spell.PerformanceSpellScheduler;
+import com.crims.effectiveinstruments.spell.StopReason;
+import com.crims.effectiveinstruments.util.GameClock;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraftforge.registries.ForgeRegistries;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
 import javax.annotation.Nullable;
-import java.util.*;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
+/**
+ * Stationary-tier performance state and aura application, for players and NPC
+ * performers.
+ *
+ * <p>1.7.0 (handoff §2, §3):
+ * <ul>
+ *   <li>The state stores the chosen aura <em>id</em> and re-resolves it against the
+ *       published registry on every use, so a reload that changes an aura's radius,
+ *       effects or amplifier under the same id takes effect at once, and a removed or
+ *       disabled aura falls back to the instrument default.</li>
+ *   <li>Choices are {@link SelectionMode Default / Off / explicit} per instrument and
+ *       persist in {@link AuraSelections}. The server's resolved choice is always
+ *       sent back to the client.</li>
+ *   <li>A performance is bound to an {@link InstrumentSession}: changing instrument
+ *       (or hand, or placed block) rebinds the choice, clears the note window and
+ *       releases the effects of the previous aura.</li>
+ *   <li>All timing uses {@link GameClock}; the first qualifying note applies at once
+ *       and later per-note scans are coalesced to
+ *       {@code general.immediateApplyMinIntervalTicks}.</li>
+ *   <li>{@code general.enabled} gates every application path; switching it off
+ *       releases EI-owned effects and spell sessions while instruments keep playing.</li>
+ *   <li>State is server-scoped (cleared when the server stops) and remembers the
+ *       dimension it applied effects in, so cleanup reaches the originating level.</li>
+ * </ul>
+ * Server thread only.
+ */
 public class AuraManager {
-    // All access occurs on the main server thread (tick handler, enqueueWork packet handlers, Forge events).
-    private static final Map<UUID, PlayerAuraState> PLAYER_STATES = new HashMap<>();
-    private static final Set<UUID> activeMusicians = new HashSet<>();
 
+    private static final Map<UUID, PlayerAuraState> STATES = new HashMap<>();
+    private static final Set<UUID> ACTIVE = new HashSet<>();
+    /** Whether the master switch was on at the previous tick (transition cleanup). */
+    private static boolean wasEnabled = true;
+
+    /** Per-performer stationary state. */
     public static class PlayerAuraState {
-        @Nullable
-        AuraPreset selectedAura;
-        @Nullable
-        ResourceLocation currentInstrumentId;
-        long lastNoteGameTime = -1;
-        long lastSelectionTick = -1;
-        long lastOpenPacketTick = -1;
-        /**
-         * 1.4.9 (RECS §2.7): last server tick on which {@link #affectedTargets}
-         * was pruned of dead-entity ids. Pruning is amortized to once per
-         * minute (1200 ticks) — without it the map grows unbounded with
-         * dead-mob ids in long sessions where the same aura keeps firing.
-         */
-        long lastPruneTick = Long.MIN_VALUE;
-        // Sliding window of note timestamps for the activation-threshold check.
-        // Bounded in practice by NOTE_THRESHOLD_WINDOW_TICKS * note rate.
-        final Deque<Long> recentNoteTicks = new ArrayDeque<>();
-        /**
-         * Mirrors the client's open-screen state for diagnostics; not load-
-         * bearing for aura activation. Set by the backend-specific instrument-
-         * open event handler (e.g. {@code GenshinInstrumentEventHandler} when
-         * GI is installed), cleared on close. Reads in
-         * /effectiveinstruments status + diagnose only — kept so future
-         * reintroduction of a screen-state-aware feature has a hook ready.
-         */
+        @Nullable InstrumentSession session;
+        SelectionMode mode = SelectionMode.DEFAULT;
+        @Nullable String explicitAuraId;
+        /** Resolved aura id that runs, or {@code null} (Off / none). */
+        @Nullable String activeAuraId;
+        SelectionRules.Reason reason = SelectionRules.Reason.NO_MAPPING;
+        @Nullable ResourceKey<Level> appliedIn;
+        final ActivationWindow window = new ActivationWindow();
+        long lastImmediateApplyTick = GameClock.NEVER;
+        long lastSelectionTick = GameClock.NEVER;
+        long lastOpenPacketTick = GameClock.NEVER;
+        long lastPruneTick = GameClock.NEVER;
         boolean instrumentOpen = false;
-        // entity network ID -> set of effects we applied to that entity
-        final Map<Integer, Set<MobEffect>> affectedTargets = new HashMap<>();
+        boolean wasActive = false;
+        int lastTargetCount = 0;
+        /** Effects this performer applied this session (for switch-time release). */
+        final Set<net.minecraft.world.effect.MobEffect> appliedEffects = new HashSet<>();
 
+        /** The aura that currently runs (resolved against the registry), or {@code null}. */
         @Nullable
-        public AuraPreset getSelectedAura() { return selectedAura; }
-
-        @Nullable
-        public ResourceLocation getCurrentInstrumentId() { return currentInstrumentId; }
-
-        public boolean isInstrumentOpen() { return instrumentOpen; }
-
-        public int getAffectedTargetCount() { return affectedTargets.size(); }
-
-        public long getLastSelectionTick() { return lastSelectionTick; }
-
-        public void markSelectionTime(long gameTick) { this.lastSelectionTick = gameTick; }
-
-        public long getLastOpenPacketTick() { return lastOpenPacketTick; }
-
-        public void markOpenPacketTime(long gameTick) { this.lastOpenPacketTick = gameTick; }
-
-        /** Record a note event and prune stale entries beyond the threshold window. */
-        void recordNote(long gameTick) {
-            recentNoteTicks.addLast(gameTick);
-            long windowStart = gameTick - EIServerConfig.NOTE_THRESHOLD_WINDOW_TICKS.get();
-            while (!recentNoteTicks.isEmpty() && recentNoteTicks.peekFirst() < windowStart) {
-                recentNoteTicks.removeFirst();
-            }
-            this.lastNoteGameTime = gameTick;
+        public AuraPreset getSelectedAura() {
+            return activeAuraId == null ? null : AuraRegistry.getById(activeAuraId).orElse(null);
         }
 
-        boolean isActive(long currentGameTime) {
-            if (selectedAura == null) return false;
-            // 1.4.7: removed the `!instrumentOpen` gate. Recent notes are the
-            // authoritative signal of "player is actively musicianing"; the
-            // screen-open flag is redundant and caused the aura to immediately
-            // deactivate when users closed the screen to observe effects. The
-            // note-window (default 5s) provides a natural linger.
-            long window = EIServerConfig.NOTE_WINDOW_TICKS.get();
-            if ((currentGameTime - lastNoteGameTime) > window) return false;
-            // Activation threshold: require at least N notes in the sliding window.
-            // Prune stale entries so the check reflects *current* play, not ancient history.
-            long thresholdWindowStart = currentGameTime - EIServerConfig.NOTE_THRESHOLD_WINDOW_TICKS.get();
-            while (!recentNoteTicks.isEmpty() && recentNoteTicks.peekFirst() < thresholdWindowStart) {
-                recentNoteTicks.removeFirst();
-            }
-            return recentNoteTicks.size() >= EIServerConfig.NOTE_THRESHOLD_MIN.get();
+        @Nullable
+        public String getActiveAuraId() {
+            return activeAuraId;
+        }
+
+        public SelectionMode getMode() {
+            return mode;
+        }
+
+        public SelectionRules.Reason getReason() {
+            return reason;
+        }
+
+        @Nullable
+        public ResourceLocation getCurrentInstrumentId() {
+            return session == null ? null : session.instrumentId();
+        }
+
+        @Nullable
+        public InstrumentSession getSession() {
+            return session;
+        }
+
+        public boolean isInstrumentOpen() {
+            return instrumentOpen;
+        }
+
+        /** Targets currently holding one of this performer's effects (accepted contributions). */
+        public int getAffectedTargetCount() {
+            return lastTargetCount;
+        }
+
+        public long getLastSelectionTick() {
+            return lastSelectionTick;
+        }
+
+        public void markSelectionTime(long gameTick) {
+            this.lastSelectionTick = gameTick;
+        }
+
+        public long getLastOpenPacketTick() {
+            return lastOpenPacketTick;
+        }
+
+        public void markOpenPacketTime(long gameTick) {
+            this.lastOpenPacketTick = gameTick;
+        }
+
+        public int notesInWindow(long now) {
+            return window.notesInWindow(now, thresholdWindow());
+        }
+
+        public long lastNoteTick() {
+            return window.lastNote();
+        }
+
+        boolean isActive(long now) {
+            if (activeAuraId == null) return false;
+            return window.isActive(now, noteWindow(), thresholdWindow(), thresholdMin());
+        }
+
+        /** Playing (notes within the window), regardless of whether an aura is selected. */
+        public boolean isPlaying(long now) {
+            return window.isActive(now, noteWindow(), thresholdWindow(), thresholdMin());
         }
     }
 
-    // --- State mutation ---
+    static int noteWindow() {
+        return EIServerConfig.safe(EIServerConfig.NOTE_WINDOW_TICKS, 100);
+    }
 
+    static int thresholdWindow() {
+        return EIServerConfig.safe(EIServerConfig.NOTE_THRESHOLD_WINDOW_TICKS, 40);
+    }
+
+    static int thresholdMin() {
+        return EIServerConfig.safe(EIServerConfig.NOTE_THRESHOLD_MIN, 1);
+    }
+
+    // --- Sessions and selection -------------------------------------------------
+
+    /**
+     * Authoritative "instrument opened" (backend server event). Binds the session
+     * and resolves the stored choice.
+     */
+    public static void onInstrumentOpen(ServerPlayer player, @Nullable InstrumentSession session) {
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        state.instrumentOpen = true;
+        ACTIVE.add(player.getUUID());
+        if (session != null) bindSession(player, state, session);
+    }
+
+    /** Pre-1.7.0 signature (no session details). */
+    public static void onInstrumentOpen(Player player) {
+        if (player instanceof ServerPlayer sp) onInstrumentOpen(sp, null);
+    }
+
+    /**
+     * Client annotation of which stationary instrument is open. It never overrides
+     * a session the backend already reported; it fills one in when none exists (API
+     * backends, third-party screens) and always answers with the authoritative choice.
+     */
+    public static void onInstrumentIdReceived(ServerPlayer player, ResourceLocation instrumentId) {
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        InstrumentSession s = state.session;
+        if (s == null || !state.instrumentOpen) {
+            bindSession(player, state, new InstrumentSession(instrumentId, null, null, player.level().dimension()));
+            return;
+        }
+        if (s.isPlaced() && !s.instrumentId().equals(instrumentId)) {
+            // Placed instruments: the backend reported the block, the screen names the
+            // instrument. Keep the block, adopt the instrument id.
+            bindSession(player, state, new InstrumentSession(instrumentId, null, s.blockPos(), s.dimension()));
+            return;
+        }
+        sendSelection(player, state, false);
+    }
+
+    /**
+     * Bind a performer to a session. A different instrument, hand or placed block
+     * rebinds: the previous aura's effects are released, the note window restarts,
+     * and the stored choice for the new instrument is resolved.
+     */
+    static void bindSession(ServerPlayer player, PlayerAuraState state, InstrumentSession session) {
+        if (state.session != null && state.session.refinedBy(session)) {
+            // Same instrument, now with the hand it is played in: keep the choice and window.
+            state.session = session;
+            return;
+        }
+        if (state.session != null && state.session.sameAs(session)) {
+            if (state.activeAuraId == null && state.mode != SelectionMode.OFF) resolve(player, state);
+            sendSelection(player, state, false);
+            return;
+        }
+        if (state.session != null) {
+            releaseEffects(player.getServer(), player.getUUID(), state);
+            PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.CLOSED);
+            state.window.reset();
+            state.lastImmediateApplyTick = GameClock.NEVER;
+        }
+        state.session = session;
+        AuraSelections.Choice choice = AuraSelections.get(player.getServer())
+                .get(player.getUUID(), BuffTier.STATIONARY, session.instrumentId());
+        state.mode = choice.mode();
+        state.explicitAuraId = choice.auraId();
+        resolve(player, state);
+        sendSelection(player, state, false);
+    }
+
+    /** Re-resolve the stored choice against the published registry. Returns true when the aura changed. */
+    static boolean resolve(@Nullable ServerPlayer player, PlayerAuraState state) {
+        return resolve(player == null ? null : player.getUUID(), player, state);
+    }
+
+    /** Resolve for any performer; {@code id} releases the previous aura's effects on a change. */
+    static boolean resolve(@Nullable UUID id, @Nullable ServerPlayer player, PlayerAuraState state) {
+        ResourceLocation instrument = state.session == null ? null : state.session.instrumentId();
+        SelectionRules.Outcome out = AuraRegistry.resolveChoice(BuffTier.STATIONARY, instrument,
+                new AuraSelections.Choice(state.mode, state.explicitAuraId));
+        boolean changed = !java.util.Objects.equals(out.auraId(), state.activeAuraId);
+        if (changed && state.activeAuraId != null) {
+            MinecraftServer server = player != null ? player.getServer() : ServerLifecycleHooks.getCurrentServer();
+            if (id != null) releaseEffects(server, id, state);
+        }
+        state.activeAuraId = out.auraId();
+        state.reason = out.reason();
+        return changed;
+    }
+
+    /** Result of a selection request. */
+    public enum SelectResult { ACCEPTED, REJECTED, THROTTLED, NO_INSTRUMENT }
+
+    /**
+     * Apply a player's stationary choice for the open instrument. Validated against
+     * {@link SelectionRules}; the authoritative state is always sent back.
+     */
+    public static SelectResult selectStationary(ServerPlayer player, @Nullable ResourceLocation instrumentId,
+                                                AuraSelections.Choice choice) {
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        long now = player.level().getGameTime();
+        if (GameClock.within(now, state.lastSelectionTick, 5)) {
+            sendSelection(player, state, true);
+            return SelectResult.THROTTLED;
+        }
+        state.lastSelectionTick = now;
+        if (instrumentId != null && (state.session == null || !state.session.instrumentId().equals(instrumentId))) {
+            bindSession(player, state, new InstrumentSession(instrumentId, null, null, player.level().dimension()));
+        }
+        if (state.session == null) {
+            sendSelection(player, state, true);
+            return SelectResult.NO_INSTRUMENT;
+        }
+        if (choice.mode() == SelectionMode.EXPLICIT) {
+            Map<String, SelectionRules.PresetView> views = AuraRegistry.presetViews();
+            if (!SelectionRules.accepts(BuffTier.STATIONARY, choice.auraId(),
+                    InstrumentAuraMapping.table().view(state.session.instrumentId()), views, views.values())) {
+                EffectiveInstrumentsMod.LOGGER.debug("Player {} chose aura '{}' not allowed for '{}'",
+                        player.getName().getString(), choice.auraId(), state.session.instrumentId());
+                sendSelection(player, state, true);
+                return SelectResult.REJECTED;
+            }
+        }
+        AuraSelections.get(player.getServer()).set(player.getUUID(), BuffTier.STATIONARY,
+                state.session.instrumentId(), choice);
+        state.mode = choice.mode();
+        state.explicitAuraId = choice.auraId();
+        if (resolve(player, state)) {
+            PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.AURA_CHANGED);
+            state.lastImmediateApplyTick = GameClock.NEVER;
+        }
+        sendSelection(player, state, false);
+        return SelectResult.ACCEPTED;
+    }
+
+    /** Legacy: force a preset (GameTests, API). Stored as an explicit choice. */
     public static void setAuraSelection(ServerPlayer player, AuraPreset preset) {
-        getOrCreate(player.getUUID()).selectedAura = preset;
-        EffectiveInstrumentsMod.LOGGER.debug("Player {} selected aura: {}", player.getName().getString(), preset.id());
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        state.mode = SelectionMode.EXPLICIT;
+        state.explicitAuraId = preset.id();
+        if (!java.util.Objects.equals(state.activeAuraId, preset.id())) {
+            releaseEffects(player.getServer(), player.getUUID(), state);
+        }
+        state.activeAuraId = preset.id();
+        state.reason = SelectionRules.Reason.EXPLICIT;
     }
 
+    /** Legacy: clear the running aura (it resolves again on the next session). */
     public static void clearAuraSelection(ServerPlayer player) {
-        getOrCreate(player.getUUID()).selectedAura = null;
-        EffectiveInstrumentsMod.LOGGER.debug("Player {} deselected aura", player.getName().getString());
+        PlayerAuraState state = STATES.get(player.getUUID());
+        if (state == null) return;
+        releaseEffects(player.getServer(), player.getUUID(), state);
+        state.activeAuraId = null;
     }
+
+    static void sendSelection(ServerPlayer player, PlayerAuraState state, boolean rejected) {
+        ResourceLocation instrument = state.session == null ? null : state.session.instrumentId();
+        EIPacketHandler.sendToPlayer(new SyncAuraSelectionS2CPacket(BuffTier.STATIONARY, instrument, state.mode,
+                state.activeAuraId, state.reason, rejected, AuraRegistry.revision()), player);
+    }
+
+    // --- Notes -----------------------------------------------------------------
 
     public static void onNotePlayed(ServerPlayer player) {
         onNotePlayed((IAuraPerformer) new PlayerPerformer(player, PerformerTier.STATIONARY));
     }
 
     /**
-     * 1.6.0 hotfix #4: performer-aware overload. Used by NPC adapter goals
-     * (Recruits, Touhou Maid, Iron's Spells summons, …) to record a played
-     * note. State is keyed by {@code performer.entity().getUUID()} — players
-     * and NPCs share the same map.
-     *
-     * <p>For NPCs without an explicit aura selection (no UI to set one), this
-     * auto-selects the held instrument's default aura via
-     * {@link InstrumentAuraMapping#getDefaultAuraId(ResourceLocation)} — the
-     * same mapping the player path uses on instrument-screen-open. Without
-     * this, NPCs would never enter PLAYING state because
-     * {@code state.selectedAura} would remain null.
+     * Record one played note. Players resolve their choice through the session;
+     * NPCs (no UI) resolve their stored companion choice or the held instrument's
+     * default.
      */
     public static void onNotePlayed(IAuraPerformer performer) {
         LivingEntity entity = performer.entity();
         PlayerAuraState state = getOrCreate(entity.getUUID());
-        state.recordNote(entity.level().getGameTime());
-        activeMusicians.add(entity.getUUID());
-
-        // NPC auto-select: only when no aura is set. Players use the UI; NPCs
-        // have none, so we mirror onInstrumentIdReceived's lookup here.
-        if (state.selectedAura == null && !performer.isPlayer()) {
-            autoSelectFromInstrument(state, performer);
-        }
+        state.window.record(entity.level().getGameTime(), thresholdWindow());
+        ACTIVE.add(entity.getUUID());
+        if (!performer.isPlayer()) bindNpcInstrument(performer, state);
     }
 
-    /**
-     * Look up the default aura for the performer's held instrument and pin it
-     * to {@code state.selectedAura}. Used by the NPC paths; no-op when no
-     * mapping exists for the held instrument.
-     */
-    private static void autoSelectFromInstrument(PlayerAuraState state, IAuraPerformer performer) {
+    /** NPC performers: bind the held instrument and resolve their (companion) choice or the default. */
+    private static void bindNpcInstrument(IAuraPerformer performer, PlayerAuraState state) {
         net.minecraft.world.item.ItemStack stack = performer.instrumentStack();
         if (stack.isEmpty()) return;
-        ResourceLocation itemId = net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.getItem());
+        ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
         if (itemId == null) return;
-        String defaultId = InstrumentAuraMapping.getDefaultAuraId(itemId);
-        if (defaultId == null) return;
-        AuraRegistry.getById(defaultId).ifPresent(preset -> {
-            state.selectedAura = preset;
-            state.currentInstrumentId = itemId;
-        });
+        LivingEntity entity = performer.entity();
+        InstrumentSession session = new InstrumentSession(itemId, performer.instrumentHand(), null, entity.level().dimension());
+        if (state.session != null && state.session.sameAs(session) && state.activeAuraId != null) return;
+        if (state.session != null && !state.session.sameAs(session)) {
+            releaseEffects(entity.getServer(), entity.getUUID(), state);
+            state.window.reset();
+            state.window.record(entity.level().getGameTime(), thresholdWindow());
+        }
+        state.session = session;
+        AuraSelections.Choice choice = AuraSelections.get(entity.getServer())
+                .get(entity.getUUID(), BuffTier.STATIONARY, itemId);
+        state.mode = choice.mode();
+        state.explicitAuraId = choice.auraId();
+        resolve(entity.getUUID(), null, state);
     }
 
     /**
-     * Apply the player's currently-selected aura to nearby targets right now.
-     * Called on every note played (stationary tier) so the visual + mechanical
-     * effect lands within milliseconds of the first note, not on the next tick.
-     * No-ops cleanly if the player has no state, no selection, no active notes,
-     * or the aura's master gate is off. Does NOT spawn particles — those stay
-     * on the tick-scheduled path to avoid per-note particle spam.
+     * Apply the running aura to nearby targets now (per note). The first qualifying
+     * note applies immediately; later calls within
+     * {@code general.immediateApplyMinIntervalTicks} are coalesced (every note still
+     * counts toward activation and wear). Spell auras feed the scheduler instead.
      */
     public static void applyAuraNow(ServerPlayer player) {
         applyAuraNow((IAuraPerformer) new PlayerPerformer(player, PerformerTier.STATIONARY));
     }
 
-    /**
-     * 1.6.0: performer-aware overload. Used by NPC adapter goals (Recruits,
-     * Touhou Maid, etc.) to apply the selected aura on every note. State is
-     * keyed by {@code performer.entity().getUUID()} so a single map handles
-     * both player and NPC entries — no separate NPC map.
-     */
     public static void applyAuraNow(IAuraPerformer performer) {
+        if (!EIServerConfig.aurasEnabledSafe()) return;
         LivingEntity entity = performer.entity();
-        // Player path stays byte-identical to 1.5.0: use get(), not getOrCreate,
-        // so state is null until the player explicitly opens an instrument or
-        // selects an aura. NPCs use getOrCreate so the state exists by the time
-        // applyAuraNow runs even if onNotePlayed wasn't called first (defense
-        // in depth against goal-order races).
-        PlayerAuraState state = performer.isPlayer()
-                ? PLAYER_STATES.get(entity.getUUID())
-                : getOrCreate(entity.getUUID());
+        PlayerAuraState state = STATES.get(entity.getUUID());
         if (state == null) return;
-        if (state.selectedAura == null && !performer.isPlayer()) {
-            autoSelectFromInstrument(state, performer);
-        }
-        AuraPreset aura = state.selectedAura;
-        if (aura == null) return;
-        long gameTime = entity.level().getGameTime();
-        if (!state.isActive(gameTime)) return;
-        Optional<AuraPreset> current = AuraRegistry.getById(aura.id());
+        if (state.activeAuraId == null && !performer.isPlayer()) bindNpcInstrument(performer, state);
+        long now = entity.level().getGameTime();
+        if (!state.isActive(now)) return;
+        Optional<AuraPreset> current = AuraRegistry.getById(state.activeAuraId);
         if (current.isEmpty() || !current.get().enabled()) return;
-        applyAuraEffects(performer, aura);
-    }
-
-    /**
-     * Authoritative "instrument opened" signal. Called only from the server-side
-     * backend-specific instrument-open event handler — for Genshin Instruments
-     * that is {@code compat.genshin.GenshinInstrumentEventHandler}, registered
-     * conditionally when GI is installed. Client packets can annotate state but
-     * must never set this flag directly.
-     */
-    public static void onInstrumentOpen(Player player) {
-        getOrCreate(player.getUUID()).instrumentOpen = true;
-        activeMusicians.add(player.getUUID());
-    }
-
-    /**
-     * Non-authoritative annotation from the client {@code InstrumentOpenC2SPacket}.
-     * Records which instrument the player has open and, if a default aura is
-     * configured for that instrument, auto-selects it. Does NOT toggle the
-     * authoritative open flag or register the player as an active musician —
-     * those transitions are reserved for {@link #onInstrumentOpen}.
-     */
-    public static void onInstrumentIdReceived(ServerPlayer player, ResourceLocation instrumentId) {
-        PlayerAuraState state = getOrCreate(player.getUUID());
-        state.currentInstrumentId = instrumentId;
-
-        // Auto-select default aura for this instrument
-        String defaultAuraId = InstrumentAuraMapping.getDefaultAuraId(instrumentId);
-        if (defaultAuraId != null) {
-            Optional<AuraPreset> preset = AuraRegistry.getById(defaultAuraId);
-            if (preset.isPresent() && preset.get().enabled()) {
-                onAuraSwitch(player);
-                setAuraSelection(player, preset.get());
-                EIPacketHandler.sendToPlayer(new SyncAuraSelectionS2CPacket(defaultAuraId), player);
-                return;
-            }
+        AuraPreset aura = current.get();
+        if (aura.isSpell()) {
+            PerformanceSpellScheduler.onActivity(performer, PerformerTier.STATIONARY, aura);
+            return;
         }
-        // No default — notify client
-        EIPacketHandler.sendToPlayer(new SyncAuraSelectionS2CPacket(""), player);
+        int minInterval = EIServerConfig.safe(EIServerConfig.IMMEDIATE_APPLY_MIN_INTERVAL_TICKS, 4);
+        if (GameClock.within(now, state.lastImmediateApplyTick, minInterval)) return;
+        state.lastImmediateApplyTick = now;
+        applyAuraEffects(performer, state, aura);
     }
+
+    // --- Close / lifecycle ------------------------------------------------------
 
     public static void onInstrumentClose(Player player) {
-        PlayerAuraState state = getOrCreate(player.getUUID());
-        // 1.4.9 (RECS §3.2): drop the `instrumentOpen && ...` gate. A player
-        // who triggered the aura via onNotePlayed (which doesn't flip
-        // instrumentOpen) and then closed the instrument used to leave their
-        // tracked targets buffed until the effects expired naturally — the
-        // gate suppressed the cleanup pass. Now we always clear on close.
-        if (player instanceof ServerPlayer sp) {
-            onAuraSwitch(sp);
-            clearAuraSelection(sp);
+        PlayerAuraState state = STATES.get(player.getUUID());
+        if (state != null) {
+            releaseEffects(player.getServer(), player.getUUID(), state);
+            state.instrumentOpen = false;
+            state.session = null;
+            state.activeAuraId = null;
+            state.window.reset();
+            state.lastImmediateApplyTick = GameClock.NEVER;
         }
-        state.instrumentOpen = false;
-        state.currentInstrumentId = null;
-        activeMusicians.remove(player.getUUID());
+        ACTIVE.remove(player.getUUID());
+        PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.CLOSED);
+    }
+
+    /** Broken instrument: end the performance (effects released, spell stopped). */
+    public static void onInstrumentBroken(LivingEntity performer) {
+        PerformanceSpellScheduler.stopTier(performer.getUUID(), PerformerTier.STATIONARY, StopReason.BROKEN);
+        if (performer instanceof Player p) {
+            onInstrumentClose(p);
+        } else {
+            stopPerformer(performer.getUUID(), StopReason.BROKEN);
+        }
+    }
+
+    /** End any performer's stationary state (NPC stop, death, unload, dimension change). */
+    public static void stopPerformer(UUID id, StopReason reason) {
+        PlayerAuraState state = STATES.remove(id);
+        ACTIVE.remove(id);
+        if (state != null) releaseEffects(ServerLifecycleHooks.getCurrentServer(), id, state);
+        PerformanceSpellScheduler.stop(id, reason);
     }
 
     public static void onPlayerLogout(UUID playerId) {
-        activeMusicians.remove(playerId);
-        PLAYER_STATES.remove(playerId);
+        stopPerformer(playerId, StopReason.LOGOUT);
+    }
+
+    /** Server stopped: forget every performer (state is server-scoped). */
+    public static void clearForServerStop() {
+        STATES.clear();
+        ACTIVE.clear();
+        wasEnabled = true;
+    }
+
+    /**
+     * Registry republished (reload, provider refresh, operator edit): re-resolve every
+     * performer's choice against the new data and resync players whose aura changed.
+     */
+    public static void reconcileAll(MinecraftServer server) {
+        for (Map.Entry<UUID, PlayerAuraState> e : STATES.entrySet()) {
+            PlayerAuraState state = e.getValue();
+            if (state.session == null) continue;
+            ServerPlayer player = server.getPlayerList().getPlayer(e.getKey());
+            if (player != null) {
+                AuraSelections.Choice choice = AuraSelections.get(server)
+                        .get(player.getUUID(), BuffTier.STATIONARY, state.session.instrumentId());
+                state.mode = choice.mode();
+                state.explicitAuraId = choice.auraId();
+                if (resolve(player, state)) state.lastImmediateApplyTick = GameClock.NEVER;
+                sendSelection(player, state, false);
+            } else {
+                String before = state.activeAuraId;
+                state.activeAuraId = null;
+                if (before != null) releaseEffects(server, e.getKey(), state);
+            }
+        }
     }
 
     @Nullable
     public static PlayerAuraState getState(UUID playerId) {
-        return PLAYER_STATES.get(playerId);
+        return STATES.get(playerId);
     }
 
-    // --- Tick handler ---
+    /** Re-send a player's authoritative stationary choice (login / resync). */
+    public static void resendSelection(ServerPlayer player) {
+        PlayerAuraState state = STATES.get(player.getUUID());
+        if (state != null) sendSelection(player, state, false);
+    }
+
+    // --- Tick -------------------------------------------------------------------
 
     public static void onServerTick(ServerLevel level) {
-        if (!EIServerConfig.ENABLED.get()) return;
-
         long gameTime = level.getGameTime();
-        int interval = EIServerConfig.AURA_TICK_INTERVAL.get();
-
-        if (gameTime % interval != 0) return;
-
-        boolean debug = EIServerConfig.DEBUG_MODE.get();
-        long tickStartNanos = debug ? System.nanoTime() : 0L;
-        int activeCount = 0;
-        int totalTargetCount = 0;
-
-        // Iterate only active musicians instead of all players in the level
-        for (UUID musicianId : List.copyOf(activeMusicians)) {
-            PlayerAuraState state = PLAYER_STATES.get(musicianId);
-            if (state == null || !state.isActive(gameTime)) continue;
-
-            // Resolve player from this specific level; null if player is in a different dimension
-            ServerPlayer player = (ServerPlayer) level.getPlayerByUUID(musicianId);
-            if (player == null) continue;
-
-            AuraPreset aura = state.selectedAura;
-            if (aura == null) continue;
-
-            // Validate the aura still exists and is enabled after a potential reload
-            Optional<AuraPreset> current = AuraRegistry.getById(aura.id());
-            if (current.isEmpty() || !current.get().enabled()) {
-                clearPreviousAuraEffects(player, state);
-                state.selectedAura = null;
-                EffectiveInstrumentsMod.LOGGER.debug(
-                        "Cleared stale aura selection '{}' for player {}",
-                        aura.id(), player.getName().getString());
-                continue;
-            }
-
-            // 1.4.9 (RECS §2.7): amortized prune of dead-entity ids. Once
-            // per minute keeps the map bounded in long sessions without
-            // adding any per-tick scan cost.
-            if (gameTime - state.lastPruneTick >= 1200) {
-                state.lastPruneTick = gameTime;
-                state.affectedTargets.keySet().removeIf(id -> level.getEntity(id) == null);
-            }
-
-            applyAuraEffects(player, aura);
-            spawnAuraParticles(player, aura);
-
-            if (debug) {
-                activeCount++;
-                totalTargetCount += state.getAffectedTargetCount();
-                EffectiveInstrumentsMod.LOGGER.info(
-                        "[EI debug] aura={} offensive={} targets={} player={}",
-                        aura.id(), aura.isOffensive(),
-                        state.getAffectedTargetCount(),
-                        player.getName().getString());
-            }
-        }
-
-        if (debug && activeCount > 0) {
-            long elapsedMicros = (System.nanoTime() - tickStartNanos) / 1000L;
-            EffectiveInstrumentsMod.LOGGER.info(
-                    "[EI debug] tick={} musicians={} totalTargets={} elapsedUs={}",
-                    gameTime, activeCount, totalTargetCount, elapsedMicros);
-        }
-    }
-
-    private static void applyAuraEffects(ServerPlayer source, AuraPreset aura) {
-        applyAuraEffects((IAuraPerformer) new PlayerPerformer(source, PerformerTier.STATIONARY), aura);
-    }
-
-    /**
-     * 1.6.0: performer-aware overload. Builds the same TargetingProfile +
-     * radius/duration + calls AuraApplicator with the IAuraPerformer overload.
-     */
-    private static void applyAuraEffects(IAuraPerformer source, AuraPreset aura) {
-        if (aura.isOffensive() && !EIServerConfig.OFFENSIVE_AURAS_ENABLED.get()) {
-            // Master kill switch — treat as if the preset doesn't exist at the apply stage.
+        boolean enabled = EIServerConfig.aurasEnabledSafe();
+        if (!enabled) {
+            if (wasEnabled) releaseAll(level.getServer(), StopReason.DISABLED);
+            wasEnabled = false;
             return;
         }
+        wasEnabled = true;
+
+        if (level.dimension() == Level.OVERWORLD && gameTime % 1200 == 0) EffectLedger.pruneExpired(gameTime);
+
+        int interval = EIServerConfig.safe(EIServerConfig.AURA_TICK_INTERVAL, 10);
+        if (gameTime % interval != 0) return;
+
+        boolean debug = EIServerConfig.safe(EIServerConfig.DEBUG_MODE, false);
+        long tickStartNanos = debug ? System.nanoTime() : 0L;
+        int activeCount = 0;
+
+        for (UUID musicianId : List.copyOf(ACTIVE)) {
+            PlayerAuraState state = STATES.get(musicianId);
+            if (state == null) {
+                ACTIVE.remove(musicianId);
+                continue;
+            }
+            ServerPlayer player = level.getServer().getPlayerList().getPlayer(musicianId);
+            if (player == null || player.serverLevel() != level) continue; // NPCs are note-driven
+            if (!validatePlacedSession(player, state)) {
+                onInstrumentClose(player);
+                continue;
+            }
+            boolean active = state.isActive(gameTime);
+            if (!active) {
+                if (state.wasActive) {
+                    state.wasActive = false;
+                    releaseEffects(level.getServer(), musicianId, state);
+                }
+                continue;
+            }
+            state.wasActive = true;
+            Optional<AuraPreset> current = AuraRegistry.getById(state.activeAuraId);
+            if (current.isEmpty() || !current.get().enabled()) {
+                if (resolve(player, state)) sendSelection(player, state, false);
+                continue;
+            }
+            AuraPreset aura = current.get();
+            if (!aura.isSpell()) applyAuraEffects(new PlayerPerformer(player, PerformerTier.STATIONARY), state, aura);
+            spawnAuraNotes(player, aura, aura.getEffectiveRadius());
+            activeCount++;
+            if (debug) {
+                EffectiveInstrumentsMod.LOGGER.info("[EI debug] aura={} offensive={} targets={} player={}",
+                        aura.id(), aura.isOffensive(), state.lastTargetCount, player.getName().getString());
+            }
+        }
+        if (debug && activeCount > 0) {
+            EffectiveInstrumentsMod.LOGGER.info("[EI debug] tick={} level={} musicians={} elapsedUs={} ledgerTargets={}",
+                    gameTime, level.dimension().location(), activeCount,
+                    (System.nanoTime() - tickStartNanos) / 1000L, EffectLedger.size());
+        }
+    }
+
+    /** A placed-instrument session ends when the block is gone or the player walked away. */
+    private static boolean validatePlacedSession(ServerPlayer player, PlayerAuraState state) {
+        InstrumentSession s = state.session;
+        if (s == null || !s.isPlaced()) return true;
+        return isPlacedSessionValid(player, s);
+    }
+
+    /** True when {@code s} is a placed session whose block is loaded, present, and within reach. */
+    public static boolean isPlacedSessionValid(ServerPlayer player, @Nullable InstrumentSession s) {
+        if (s == null || !s.isPlaced()) return false;
+        if (player.level().dimension() != s.dimension()) return false;
+        if (!player.level().isLoaded(s.blockPos())) return false;
+        net.minecraft.world.level.block.state.BlockState bs = player.level().getBlockState(s.blockPos());
+        ResourceLocation blockId = ForgeRegistries.BLOCKS.getKey(bs.getBlock());
+        if (!isValidPlacedBlockState(s.instrumentId(), blockId, bs)) return false;
+        double r = InstrumentSession.PLACED_INSTRUMENT_RANGE + 2;
+        return player.distanceToSqr(s.blockPos().getCenter()) <= r * r;
+    }
+
+    /**
+     * True when {@code state} at a placed block position represents a valid active instrument:
+     * non-air, not an empty {@code evenmoreinstruments:keyboard_stand} ({@code has_keyboard=false}),
+     * and either matching {@code instrumentId} directly ({@link #isMatchingPlacedBlock}) or owning
+     * a block entity in the same namespace as {@code instrumentId}.
+     */
+    public static boolean isValidPlacedBlockState(@Nullable ResourceLocation instrumentId,
+                                                  @Nullable ResourceLocation blockId,
+                                                  net.minecraft.world.level.block.state.BlockState state) {
+        if (state == null || state.isAir() || blockId == null) return false;
+        if ("evenmoreinstruments".equals(blockId.getNamespace()) && "keyboard_stand".equals(blockId.getPath())) {
+            for (net.minecraft.world.level.block.state.properties.Property<?> prop : state.getProperties()) {
+                if (prop instanceof net.minecraft.world.level.block.state.properties.BooleanProperty bp
+                        && "has_keyboard".equals(bp.getName())
+                        && Boolean.FALSE.equals(state.getValue(bp))) {
+                    return false;
+                }
+            }
+        }
+        if (instrumentId == null) return state.hasBlockEntity();
+        return isMatchingPlacedBlock(instrumentId, blockId)
+                || (state.hasBlockEntity() && blockId.getNamespace().equals(instrumentId.getNamespace()));
+    }
+
+    /** True when {@code blockId} matches {@code instrumentId} (including {@code keyboard_stand} -> {@code keyboard}). */
+    public static boolean isMatchingPlacedBlock(@Nullable ResourceLocation instrumentId, @Nullable ResourceLocation blockId) {
+        if (instrumentId == null || blockId == null) return false;
+        if (instrumentId.equals(blockId)) return true;
+        return "evenmoreinstruments".equals(instrumentId.getNamespace())
+                && "keyboard".equals(instrumentId.getPath())
+                && "evenmoreinstruments".equals(blockId.getNamespace())
+                && "keyboard_stand".equals(blockId.getPath());
+    }
+
+    /** Master switch turned off: release every EI-owned effect and spell session. */
+    private static void releaseAll(MinecraftServer server, StopReason reason) {
+        for (Map.Entry<UUID, PlayerAuraState> e : STATES.entrySet()) {
+            releaseEffects(server, e.getKey(), e.getValue());
+            e.getValue().wasActive = false;
+        }
+        PerformanceSpellScheduler.invalidateAll(reason);
+        MobileBridge.releaseAll(server);
+    }
+
+    // --- Application --------------------------------------------------------------
+
+    private static void applyAuraEffects(IAuraPerformer source, PlayerAuraState state, AuraPreset aura) {
         int radius = aura.getEffectiveRadius();
         int duration = aura.getEffectiveDuration();
-        PlayerAuraState state = getOrCreate(source.entity().getUUID());
-        TargetingProfile profile = aura.isOffensive()
-                ? TargetingProfiles.offensive()
-                : TargetingProfiles.positive();
-        AuraApplicator.apply(source, aura, radius, duration, profile, state.affectedTargets);
+        TargetingProfile profile = aura.isOffensive() ? TargetingProfiles.offensive() : TargetingProfiles.positive();
+        state.appliedIn = source.entity().level().dimension();
+        AuraApplicator.apply(source, aura, radius, duration, profile);
+        for (AuraPreset.EffectEntry e : aura.effects()) state.appliedEffects.add(e.effect());
+        state.lastTargetCount = EffectLedger.activeTargetCount(source.entity().getUUID(), source.entity().level().getGameTime());
     }
 
-    /**
-     * Called when the musician switches to a different aura.
-     * Strips old aura effects from all tracked targets.
-     */
+    /** Release everything this performer applied (see {@link EffectLedger#release}). */
+    static void releaseEffects(@Nullable MinecraftServer server, UUID performer, PlayerAuraState state) {
+        if (server != null) EffectLedger.release(server, performer, null);
+        state.appliedEffects.clear();
+        state.lastTargetCount = 0;
+    }
+
+    /** Legacy entry point: release the player's current aura effects. */
     public static void onAuraSwitch(ServerPlayer player) {
-        PlayerAuraState state = PLAYER_STATES.get(player.getUUID());
-        if (state == null) return;
-        clearPreviousAuraEffects(player, state);
+        PlayerAuraState state = STATES.get(player.getUUID());
+        if (state != null) releaseEffects(player.getServer(), player.getUUID(), state);
     }
 
-    // Note: When called after a dimension change, musician.serverLevel() returns the NEW dimension.
-    // Entity lookups for targets in the OLD dimension will return null, so those effects are not
-    // actively cleaned up. This is acceptable — effects expire naturally within 13 seconds (260 ticks max).
-    private static void clearPreviousAuraEffects(ServerPlayer musician, PlayerAuraState state) {
-        AuraPreset oldAura = state.selectedAura;
-        if (oldAura == null) return;
-        // Effects with much longer remaining duration than our aura's are likely from other sources
-        int maxExpectedDuration = oldAura.getEffectiveDuration() + EIServerConfig.AURA_TICK_INTERVAL.get() * 2;
-        AuraApplicator.clear(musician.serverLevel(), oldAura, maxExpectedDuration, state.affectedTargets);
-    }
+    // --- Particles ----------------------------------------------------------------
 
-    private static void spawnAuraParticles(ServerPlayer source, AuraPreset aura) {
-        spawnAuraNotes(source, aura, aura.getEffectiveRadius());
-    }
-
-    /**
-     * Spawn the aura-note particle plume around {@code source}. Shared entry
-     * point for the stationary tier ({@link #spawnAuraParticles}) and the
-     * mobile tier (Immersive Melodies). Caller supplies the radius because
-     * the mobile tier uses a shorter, config-driven radius distinct from
-     * {@link AuraPreset#getEffectiveRadius()}.
-     */
     public static void spawnAuraNotes(ServerPlayer source, AuraPreset aura, int radius) {
         spawnAuraNotes((LivingEntity) source, aura, radius);
     }
 
     /**
-     * 1.6.0: entity-generic overload. NPC adapters call this so their
-     * performers emit the same aura-note plume as players. Particle origin
-     * shifts up to {@code y + bbHeight * 0.7} (about head height for vanilla-
-     * sized mobs) per spec §11, but for players this keeps the {@code y + 0.5}
-     * offset for byte-identical visual parity.
+     * Aura-note particle plume around a performer (players at +0.5 above the feet,
+     * NPCs at head height). Nothing is spawned while the master switch is off.
      */
     public static void spawnAuraNotes(LivingEntity source, AuraPreset aura, int radius) {
         if (!(source.level() instanceof ServerLevel level)) return;
+        if (!EIServerConfig.aurasEnabledSafe()) return;
         int color = aura.color();
         float r = ((color >> 16) & 0xFF) / 255f;
         float g = ((color >> 8) & 0xFF) / 255f;
         float b = (color & 0xFF) / 255f;
-
         AuraNoteParticleOptions options = new AuraNoteParticleOptions(r, g, b);
         int count = Math.min(3 + radius / 4, 12);
-
-        // Match the legacy player offset of +0.5 above feet for ServerPlayer;
-        // for NPCs use head-height (bbHeight * 0.7) so the plume reads from
-        // their position regardless of mob size.
         double yBase = source instanceof ServerPlayer ? 0.5 : source.getBbHeight() * 0.7;
-
         for (int i = 0; i < count; i++) {
             double angle = level.random.nextDouble() * Math.PI * 2;
             double dist = radius <= 1
                     ? level.random.nextDouble() * Math.max(radius, 0.5)
                     : 1.0 + level.random.nextDouble() * (radius - 1);
-            double px = source.getX() + Math.cos(angle) * dist;
-            double py = source.getY() + yBase + level.random.nextDouble() * 2.0;
-            double pz = source.getZ() + Math.sin(angle) * dist;
-
-            level.sendParticles(options, px, py, pz, 1, 0, 0.02, 0, 0);
+            level.sendParticles(options, source.getX() + Math.cos(angle) * dist,
+                    source.getY() + yBase + level.random.nextDouble() * 2.0,
+                    source.getZ() + Math.sin(angle) * dist, 1, 0, 0.02, 0, 0);
         }
     }
 
-    /**
-     * Thin wrapper used by the mobile tier (and future callers) to check whether
-     * a player currently has an active stationary aura without reaching into
-     * {@link PlayerAuraState}. Returns false when the player has no tracked state.
-     */
+    // --- Queries ------------------------------------------------------------------
+
+    /** True when the performer's stationary aura is running (notes in window and an aura resolved). */
     public static boolean isActive(UUID playerId, long currentGameTime) {
-        PlayerAuraState state = PLAYER_STATES.get(playerId);
+        PlayerAuraState state = STATES.get(playerId);
         return state != null && state.isActive(currentGameTime);
     }
 
-    /** Alias used by {@code /effectiveinstruments diagnose} — external readers shouldn't take a hard dep on {@link #isActive}'s package-private meaning. */
+    /** Alias kept for diagnostics callers. */
     public static boolean isActiveTest(UUID playerId, long currentGameTime) {
         return isActive(playerId, currentGameTime);
     }
 
+    /** Performers (players and NPCs) with recent stationary activity. */
+    public static java.util.Set<UUID> activePerformerIds() {
+        return java.util.Set.copyOf(ACTIVE);
+    }
+
+    /** Stationary performers currently tracked (diagnostics). */
+    public static int trackedCount() {
+        return STATES.size();
+    }
+
     private static PlayerAuraState getOrCreate(UUID playerId) {
-        return PLAYER_STATES.computeIfAbsent(playerId, k -> new PlayerAuraState());
+        return STATES.computeIfAbsent(playerId, k -> new PlayerAuraState());
+    }
+
+    /** Bridge to the mobile tier without a compile-time cycle in the call graph. */
+    private static final class MobileBridge {
+        static void releaseAll(MinecraftServer server) {
+            com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.releaseAll(server);
+        }
     }
 }

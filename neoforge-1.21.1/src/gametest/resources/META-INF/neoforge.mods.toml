@@ -1,0 +1,8 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "GPL-3.0-only"
+
+[[mods]]
+modId = "effectiveinstruments_gametest"
+version = "1.7.2"
+displayName = "Effective Instruments GameTests"

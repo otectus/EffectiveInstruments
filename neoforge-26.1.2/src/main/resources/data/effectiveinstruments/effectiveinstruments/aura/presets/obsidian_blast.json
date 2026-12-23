@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Obsidian Blast",
+  "description": "A concussive brass blast lifts and slows nearby foes",
+  "color": "1A1A1A",
+  "enabled": true,
+  "durationTicks": 100,
+  "radius": -1,
+  "sortOrder": 313,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:levitation",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 1
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_obsidian_blast.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_obsidian_blast_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:4033cd99aa2d053aa71e7fa9"
+  }
+}

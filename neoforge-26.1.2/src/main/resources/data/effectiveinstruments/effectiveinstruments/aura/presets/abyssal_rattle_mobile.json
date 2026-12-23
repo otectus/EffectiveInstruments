@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Abyssal Rattle",
+  "description": "A sickening melody nauseates nearby foes",
+  "color": "3A4A4A",
+  "enabled": true,
+  "durationTicks": 100,
+  "radius": -1,
+  "sortOrder": 409,
+  "polarity": "negative",
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": false,
+  "effects": [
+    {
+      "effect": "minecraft:nausea",
+      "amplifier": 1
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_abyssal_rattle_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_abyssal_rattle_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:d9d0053e355c5aa98aefa6e1"
+  }
+}

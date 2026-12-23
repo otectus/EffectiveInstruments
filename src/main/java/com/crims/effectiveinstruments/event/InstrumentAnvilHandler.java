@@ -25,6 +25,10 @@ import net.minecraftforge.registries.ForgeRegistries;
  *       item consumed, up to what's needed to reach max.</li>
  * </ul>
  *
+ * <p>1.7.0: arithmetic in {@link AnvilRepairMath} (widened, clamped once); prior
+ * work on a combine is the larger of both inputs; clearing the name field removes a
+ * custom name; a repair that gains nothing produces no recipe.
+ *
  * <p>1.4.9 (RECS §2.4): both paths now follow vanilla's anvil-cost growth.
  * Each repair reads the stack's {@code RepairCost} NBT, computes the next
  * value via {@link AnvilMenu#calculateIncreasedRepairCost} ({@code prev*2+1}),
@@ -42,80 +46,53 @@ public final class InstrumentAnvilHandler {
 
     @SubscribeEvent
     public static void onAnvilUpdate(AnvilUpdateEvent event) {
-        if (!EIServerConfig.DURABILITY_ENABLED.get()) return;
+        if (!InstrumentDurability.durabilityEnabled()) return;
 
         ItemStack left = event.getLeft();
         ItemStack right = event.getRight();
         if (left.isEmpty() || right.isEmpty()) return;
-
         if (!InstrumentDurability.isTracked(left)) return;
 
         int current = InstrumentDurability.getCurrent(left);
         int max = InstrumentDurability.getMax(left);
-        if (current >= max) return; // nothing to repair
+        if (current >= max) return; // full: leave the operation to vanilla (rename etc.)
 
         ResourceLocation leftId = ForgeRegistries.ITEMS.getKey(left.getItem());
         if (leftId == null) return;
 
-        // 1.4.9 (RECS §2.4): mirror vanilla AnvilMenu cost growth. Each
-        // repair reads RepairCost on the input and bumps it on the output via
-        // calculateIncreasedRepairCost (= prev*2 + 1). Without this an
-        // instrument is indefinitely cheap to keep repaired — a 2-level combine
-        // every time, no escalation.
-        int prevRepairCost = left.getBaseRepairCost();
-        int nextRepairCost = AnvilMenu.calculateIncreasedRepairCost(prevRepairCost);
-
-        // Combine two damaged copies of the same instrument.
+        AnvilRepairMath.Repair repair = null;
         if (right.getItem() == left.getItem()) {
-            int rightCurrent = InstrumentDurability.getCurrent(right);
-            int bonus = max * EIServerConfig.DURABILITY_ANVIL_REPAIR_BONUS_PERCENT.get() / 100;
-            int newDurability = Math.min(max, current + rightCurrent + bonus);
-
-            ItemStack output = left.copy();
-            // Preserve the anvil's rename semantics.
-            if (event.getName() != null && !event.getName().isEmpty()) {
-                output.setHoverName(net.minecraft.network.chat.Component.literal(event.getName()));
+            int bonusPercent = EIServerConfig.safe(EIServerConfig.DURABILITY_ANVIL_REPAIR_BONUS_PERCENT, 12);
+            repair = AnvilRepairMath.combine(max, current, InstrumentDurability.getCurrent(right), bonusPercent,
+                    left.getBaseRepairCost(), right.getBaseRepairCost());
+        } else {
+            InstrumentDurabilityConfig.Entry entry = InstrumentDurabilityConfig.get(leftId);
+            ResourceLocation rightId = ForgeRegistries.ITEMS.getKey(right.getItem());
+            if (entry != null && entry.repairMaterial() != null && entry.repairMaterial().equals(rightId)) {
+                repair = AnvilRepairMath.material(max, current, entry.repairPerUnit(), right.getCount(),
+                        left.getBaseRepairCost());
             }
-            setDurability(output, newDurability);
-            output.setRepairCost(nextRepairCost);
-
-            event.setOutput(output);
-            event.setMaterialCost(1);
-            // Vanilla combine adds a small flat constant on top of the
-            // escalating prev-cost — keep the same shape so a fresh-from-craft
-            // instrument still costs ~2 levels on its first combine.
-            event.setCost(nextRepairCost + 2);
-            return;
         }
+        if (repair == null) return; // nothing gained: no recipe (vanilla decides the rest)
 
-        // Material-based repair.
-        InstrumentDurabilityConfig.Entry entry = InstrumentDurabilityConfig.get(leftId);
-        if (entry == null || entry.repairMaterial() == null) return;
-
-        ResourceLocation rightId = ForgeRegistries.ITEMS.getKey(right.getItem());
-        if (rightId == null || !rightId.equals(entry.repairMaterial())) return;
-
-        int needed = max - current;
-        int perUnit = Math.max(1, entry.repairPerUnit());
-        // How many material items are needed (rounded up).
-        int materialsNeeded = Math.min(right.getCount(), (needed + perUnit - 1) / perUnit);
-        if (materialsNeeded <= 0) return;
-
-        int restoredBy = Math.min(needed, materialsNeeded * perUnit);
-        int newDurability = Math.min(max, current + restoredBy);
-
+        // Keep every bit of the left stack (enchantments, third-party NBT, backend song
+        // selection); the right stack's enchantments are not merged.
         ItemStack output = left.copy();
-        if (event.getName() != null && !event.getName().isEmpty()) {
-            output.setHoverName(net.minecraft.network.chat.Component.literal(event.getName()));
-        }
-        setDurability(output, newDurability);
-        output.setRepairCost(nextRepairCost);
-
+        applyRename(output, left, event.getName());
+        setDurability(output, repair.newDurability());
+        output.setRepairCost(repair.nextRepairCost());
         event.setOutput(output);
-        event.setMaterialCost(materialsNeeded);
-        // Cost = escalating prev + per-material flat. Vanilla shape, so big
-        // damage-from-broken jobs sting more than a touch-up.
-        event.setCost(nextRepairCost + materialsNeeded * 2);
+        event.setMaterialCost(repair.materialsUsed());
+        event.setCost(repair.levelCost());
+    }
+
+    /** Vanilla rename semantics: a blank name clears a custom name, a new name sets it. */
+    static void applyRename(ItemStack output, ItemStack left, @javax.annotation.Nullable String name) {
+        if (name == null || name.isBlank()) {
+            if (left.hasCustomHoverName()) output.resetHoverName();
+        } else if (!name.equals(left.getHoverName().getString())) {
+            output.setHoverName(net.minecraft.network.chat.Component.literal(name));
+        }
     }
 
     private static void setDurability(ItemStack stack, int value) {

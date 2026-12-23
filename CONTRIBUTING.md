@@ -14,6 +14,11 @@ so a few notes up front save everyone time.
 4. `./gradlew runClient -PdevRuntimeGenshin=true` launches a dev client
    with Genshin Instruments included at runtime so the stationary tier
    actually works in-game.
+5. Iron's Spells 'n Spellbooks (1.7.0+) is also `compileOnly`.
+   `-PdevRuntimeIrons=true` adds it and its required runtime (Iron's Lib,
+   Curios, GeckoLib, Player Animator) to any run. `-PdevRuntimeEmi=true`
+   and `-PdevRuntimeImJar=<path>` do the same for Even More Instruments and
+   a local Immersive Melodies jar.
 
 You need JDK 17 (Temurin recommended). The Gradle wrapper jar is
 committed, so `./gradlew` works out of the box.
@@ -32,6 +37,19 @@ client-side reflection bridge). If you need to consume a new GI API,
 either extend `GenshinInstrumentEventHandler` or add a method to the
 reflection bridge — never import GI from a class that loads
 unconditionally.
+
+The same rule covers every optional mod. Only `compat/<modid>/` may import
+or name (even in a string literal) that mod's classes; `compat/irons_spellbooks/`
+is the only home of `io.redspace.ironsspellbooks`. `./gradlew check` enforces
+this through `checkCompatAuditInvariant`, which also checks the mixin configs:
+
+- each must be non-required;
+- each must live in `compat/<modid>/mixin` with its plugin;
+- each must list only mixins that exist.
+
+Hooks into another mod must go through a version-gated, non-required
+mixin config whose plugin verifies the pinned signatures before any
+transformation. They must be inert outside EI's own cast scope.
 
 ## Scope
 
@@ -52,6 +70,12 @@ unconditionally.
   mirror the approach in `InstrumentAuraMappingJsonTest` and parse a
   local-record version of the data.
 - `./gradlew test` before pushing.
+- Behavior that depends on another mod's real classes (native Iron's spell
+  effects, hooks, field cleanup) belongs in the GameTests under
+  `src/gametest/`, a separate source set that is never shipped. Run them with
+  `./gradlew runGameTestServer -PdevRuntimeIrons=true -PdevRuntimeGenshin=true`.
+  `./gradlew check` compiles them, so they cannot rot. GameTest coordinates
+  are relative to the structure block, so the arena floor is at y=1.
 
 ## Commits
 

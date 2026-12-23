@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Smoky Allure",
+  "description": "Charismatic jazz melodies charm villagers into offering better trades",
+  "color": "DAA520",
+  "enabled": true,
+  "durationTicks": 200,
+  "radius": -1,
+  "sortOrder": 11,
+  "effects": [
+    {
+      "effect": "minecraft:hero_of_the_village",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_smoky_allure.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_smoky_allure_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:6ac33335d903ccab69235985"
+  }
+}

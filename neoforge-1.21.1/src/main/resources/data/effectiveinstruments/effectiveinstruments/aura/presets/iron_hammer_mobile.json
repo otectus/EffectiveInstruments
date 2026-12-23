@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Iron Hammer",
+  "description": "A sharp percussive hit dulls nearby foes",
+  "color": "3A3A4A",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 402,
+  "polarity": "negative",
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": false,
+  "effects": [
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_iron_hammer_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_iron_hammer_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:20b54c2f4edf69f6911316dc"
+  }
+}

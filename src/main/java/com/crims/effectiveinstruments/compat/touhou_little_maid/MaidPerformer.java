@@ -57,6 +57,12 @@ public final class MaidPerformer implements IAuraPerformer {
         return ItemStack.EMPTY;
     }
 
+    @Override public InteractionHand instrumentHand() {
+        ItemStack main = maid.getItemInHand(InteractionHand.MAIN_HAND);
+        return !isPlayableInstrument(main) && isPlayableInstrument(maid.getItemInHand(InteractionHand.OFF_HAND))
+                ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+    }
+
     @Override public Optional<ResourceLocation> selectedAuraId() {
         AuraManager.PlayerAuraState state = AuraManager.getState(maid.getUUID());
         if (state == null) return Optional.empty();
@@ -84,7 +90,6 @@ public final class MaidPerformer implements IAuraPerformer {
         ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
         if (id == null) return false;
         if (tier == PerformerTier.MOBILE) return MobileInstrumentAuraMapping.hasMapping(id);
-        String ns = id.getNamespace();
-        return "genshinstrument".equals(ns) || "evenmoreinstruments".equals(ns);
+        return com.crims.effectiveinstruments.performer.InstrumentEligibility.isStationaryInstrument(stack, id);
     }
 }

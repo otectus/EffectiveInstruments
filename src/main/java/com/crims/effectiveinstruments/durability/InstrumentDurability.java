@@ -11,10 +11,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
+import java.util.Set;
 
 /**
  * NBT-backed durability for foreign instrument items. The mod does not own any
@@ -50,52 +52,83 @@ public final class InstrumentDurability {
     private static final InstrumentDurabilityConfig.Entry NO_ENTRY =
             new InstrumentDurabilityConfig.Entry(-1, null, 0);
 
+    /**
+     * 1.7.0: items eligible for the default maximum without an explicit durability
+     * row — instruments in a published stationary/mobile mapping (server: the
+     * registry; remote client: the synced set). Addon instruments can also be
+     * tagged {@code effectiveinstruments:instruments} (or the documented
+     * {@code effective_instruments:instruments}). A whole backend namespace is no
+     * longer eligible: accessories such as Even More Instruments' violin bow, bachi,
+     * records and looper never wear.
+     */
+    private static volatile Set<ResourceLocation> mappedInstruments = Set.of();
+    /** Remote-client wear switch and default max from the server, or {@code null} on a server. */
+    @Nullable
+    private static volatile Boolean clientEnabled = null;
+    private static volatile int clientDefaultMax = 0;
+
+    public static final net.minecraft.tags.TagKey<Item> INSTRUMENTS_TAG = net.minecraft.tags.TagKey.create(
+            net.minecraft.core.registries.Registries.ITEM,
+            new ResourceLocation(com.crims.effectiveinstruments.EffectiveInstrumentsMod.MODID, "instruments"));
+    public static final net.minecraft.tags.TagKey<Item> INSTRUMENTS_TAG_ALIAS = net.minecraft.tags.TagKey.create(
+            net.minecraft.core.registries.Registries.ITEM, new ResourceLocation("effective_instruments", "instruments"));
+
+    /** Server: publish the mapped instrument set (registry rebuild). */
+    public static void publishMappedInstruments(Set<ResourceLocation> ids) {
+        mappedInstruments = Set.copyOf(ids);
+        invalidateEntryCache();
+    }
+
+    /** Remote client: adopt the server's instrument set and wear policy. */
+    public static void acceptClientInstruments(Set<ResourceLocation> ids, boolean enabled, int defaultMax) {
+        mappedInstruments = Set.copyOf(ids);
+        clientEnabled = ids.isEmpty() && defaultMax == 0 ? null : enabled;
+        clientDefaultMax = defaultMax;
+    }
+
+    public static Set<ResourceLocation> mappedInstruments() {
+        return mappedInstruments;
+    }
+
+    /** True when {@code stack} counts as an instrument (explicit row, mapping, or tag). */
+    public static boolean isInstrumentItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
+        if (id == null) return false;
+        return InstrumentDurabilityConfig.get(id) != null || mappedInstruments.contains(id)
+                || stack.is(INSTRUMENTS_TAG) || stack.is(INSTRUMENTS_TAG_ALIAS);
+    }
+
+    /** Whether wear is on (server config, or the server's value on a remote client). */
+    public static boolean durabilityEnabled() {
+        Boolean c = clientEnabled;
+        return c != null ? c : EIServerConfig.isDurabilityEnabledSafe();
+    }
+
     @Nullable
     private static InstrumentDurabilityConfig.Entry resolveEntry(ItemStack stack) {
         if (stack.isEmpty()) return null;
         InstrumentDurabilityConfig.Entry cached = ENTRY_CACHE.get(stack.getItem());
         if (cached != null) return cached == NO_ENTRY ? null : cached;
         ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
-        InstrumentDurabilityConfig.Entry entry = id == null
-                ? null
-                : InstrumentDurabilityConfig.get(id);
-        // 1.4.9 (RECS §1.1): when an item from a known instrument namespace
-        // isn't pre-listed in instrument_durability.json, synthesize a default
-        // Entry from EIServerConfig.DURABILITY_DEFAULT_MAX. Without this,
-        // third-party instruments and any newly-added shipped instrument the
-        // config doesn't yet cover get zero durability tracking — exactly the
-        // opposite of what InstrumentDurabilityConfig's class doc promises.
-        // The namespace gate keeps non-instrument items (sword, shield, etc.)
-        // from getting accidental durability tracking.
-        if (entry == null && InstrumentNamespaces.contains(id)) {
+        InstrumentDurabilityConfig.Entry entry = id == null ? null : InstrumentDurabilityConfig.get(id);
+        if (entry == null && id != null && (mappedInstruments.contains(id)
+                || stack.is(INSTRUMENTS_TAG) || stack.is(INSTRUMENTS_TAG_ALIAS))) {
             entry = synthesizeDefaultEntry();
         }
         ENTRY_CACHE.put(stack.getItem(), entry == null ? NO_ENTRY : entry);
         return entry;
     }
 
-    /**
-     * Build a fallback {@link InstrumentDurabilityConfig.Entry} from the
-     * server-config defaults. Returns {@code null} when SERVER config isn't
-     * loaded yet (pre-join client, or common-setup before
-     * {@code ServerAboutToStartEvent}) so the cache slot is filled with
-     * {@link #NO_ENTRY} and re-resolved after {@link #invalidateEntryCache}
-     * runs from the server-start handler.
-     */
+    /** Default-max entry for an eligible instrument without its own row. */
     @Nullable
     private static InstrumentDurabilityConfig.Entry synthesizeDefaultEntry() {
-        try {
-            int defaultMax = EIServerConfig.DURABILITY_DEFAULT_MAX.get();
-            return new InstrumentDurabilityConfig.Entry(
-                    Math.max(1, defaultMax),
-                    null,
-                    Math.max(1, defaultMax / 5));
-        } catch (IllegalStateException ignored) {
-            return null;
-        }
+        int defaultMax = clientEnabled != null ? clientDefaultMax : EIServerConfig.getDurabilityDefaultMaxSafe();
+        if (defaultMax <= 0) return null;
+        return new InstrumentDurabilityConfig.Entry(defaultMax, null, Math.max(1, defaultMax / 5));
     }
 
-    /** Drop cached entries; call after {@link InstrumentDurabilityConfig#load}. */
+    /** Drop cached entries; call after the durability table or the instrument set changed. */
     public static void invalidateEntryCache() {
         ENTRY_CACHE.clear();
     }
@@ -134,7 +167,7 @@ public final class InstrumentDurability {
 
     /** True when durability is at 0 and further play should be gated. */
     public static boolean isBroken(ItemStack stack) {
-        if (!EIServerConfig.DURABILITY_ENABLED.get()) return false;
+        if (!durabilityEnabled()) return false;
         if (!isTracked(stack)) return false;
         return getCurrent(stack) <= 0;
     }
@@ -152,7 +185,7 @@ public final class InstrumentDurability {
      * @return {@code true} when this call caused the transition to broken.
      */
     public static boolean damage(ItemStack stack, int amount, @Nullable ServerPlayer player) {
-        if (!EIServerConfig.DURABILITY_ENABLED.get()) return false;
+        if (!durabilityEnabled()) return false;
         if (amount <= 0) return false;
         if (!isTracked(stack)) return false;
         // Creative immunity: matches vanilla tool behavior by default. Admins
@@ -160,7 +193,7 @@ public final class InstrumentDurability {
         // server.toml to verify depletion in creative mode.
         if (player != null
                 && player.getAbilities().instabuild
-                && EIServerConfig.DURABILITY_CREATIVE_IMMUNITY.get()) {
+                && EIServerConfig.safe(EIServerConfig.DURABILITY_CREATIVE_IMMUNITY, Boolean.TRUE)) {
             return false;
         }
 
@@ -183,7 +216,7 @@ public final class InstrumentDurability {
      * or the item is untracked.
      */
     public static int repair(ItemStack stack, int amount) {
-        if (!EIServerConfig.DURABILITY_ENABLED.get()) return getCurrent(stack);
+        if (!durabilityEnabled()) return getCurrent(stack);
         if (amount <= 0) return getCurrent(stack);
         if (!isTracked(stack)) return 0;
 

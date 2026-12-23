@@ -1,34 +1,162 @@
-# Effective Instruments — Forge 1.20.1 Mod
+# Effective Instruments — Forge 1.20.1 / NeoForge 1.21.1 / NeoForge 26.1.2
 
 ## Quick Reference
 - **Mod ID**: `effectiveinstruments`
 - **Package**: `com.crims.effectiveinstruments`
-- **Version**: 1.6.0
-- **MC**: 1.20.1 | **Forge**: 47.3.0 | **Java**: 17
-- **Mappings**: Official
+- **Version**: 1.7.1 (network protocol 6)
+- **Targets**:
+  - **Forge 1.20.1** (root `.`): MC `1.20.1`, Forge `47.4.29` (floor `47.4.0`), Java `17`, Official mappings
+  - **NeoForge 1.21.1** (`neoforge-1.21.1/`): MC `1.21.1`, NeoForge `21.1.268` (floor `21.1.194`), Java `21`, Official + Parchment `2024.11.17`
+  - **NeoForge 26.1.2** (`neoforge-26.1.2/`): MC `26.1.2`, NeoForge `26.1.2.130` (floor `26.1.2.22-beta`), Java `25`, Official mappings (Mojang-unobfuscated)
+- **License**: GPL-3.0-only (since 1.7.0; earlier releases MIT)
 
 ## Build
-- `./gradlew build` — full build
-- `./gradlew compileJava` — compile-only
-- `./gradlew runClient -PdevRuntimeGenshin=true` — dev client with GI present at runtime
-  (since 1.5.0 GI is `compileOnly`; the default `runClient` exercises the GI-absent path)
+- Full build per target: `clean build` (unit tests, `checkCompatAuditInvariant`, `compileGametestJava`, jar; use `/home/otectus/Projects/.mcmod-tools/gradlew-quiet.sh <repo> <task>` with the target's JDK).
+- Dev runtime profiles: `-PdevRuntimeGenshin=true`, `-PdevRuntimeGenshinLegacy=true` (GI `5.0` on `1.20.1`, `5.1` on `1.21.1`), `-PdevRuntimeEmi=true` (implies GI), `-PdevRuntimeIrons=true`, `-PdevRuntimeIm=true` (pinned Modrinth `0.8.6`), `-PdevRuntimeImJar=<path>`.
+- Headless GameTests: `runGameTestServer` (plus `-PdevRuntimeIrons=true -PdevRuntimeGenshin=true`, `-PdevRuntimeIm=true`, etc.); `neoforge-26.1.2/` registers via `Registries.TEST_FUNCTION` + `RegisterGameTestsEvent`.
+- `./gradlew test -PregenerateShippedData=true` — rewrite the shipped datapack JSON from `ShippedAuraDefaults` + `ShippedMappings`.
 
-## Key Dependencies
-- **Genshin Instruments** 5.0 — **optional** stationary-tier backend (compileOnly since 1.5.0).
-  Loaded only when `ModList.get().isLoaded("genshinstrument")` returns true at common-setup;
-  the GI event handler in `compat/genshin/` is the only class that imports
-  `com.cstav.genshinstrument.*`.
-- **Immersive Melodies** 0.6.0+ — optional mobile-tier backend (compileOnly).
-  Bridge in `compat/immersivemelodies/` reads only ModList + NBT + registry IDs; no IM
-  classes are imported anywhere.
-- **Even More Instruments** 6.1.4 — optional soft dependency (compileOnly). Requires GI
-  at runtime since EMI screens extend GI's instrument screen.
+## Key Dependencies (pinned 2026-12-12)
+- **Genshin Instruments** `5.2` + **Architectury API** (`9.2.14` on `1.20.1`, `13.0.12` on `1.21.1`) + legacy **GI `5.0`** (`1.20.1`) / **GI `5.1`** (`1.21.1`) — **optional** stationary-tier backend (`compileOnly`). `GenshinInstrumentsCompat` probes `NoteSoundPlayedEvent.EVENT` vs native bus before class loading and selects `gi-5.2-architectury` or `gi-5.0-forge` / `gi-5.1-neoforge`.
+- **Even More Instruments** `6.2` (plus legacy `6.1.4`) — optional soft dependency (`compileOnly`). Requires GI at runtime; `keyboard_stand` normalizes to `keyboard`; accessories never wear.
+- **Immersive Melodies** `0.8.6` (`1.20.1` CF `10061535`, `1.21.1` `crGElCJr`, `26.1.2` `Df2CVklY`) — optional mobile-tier backend (`compileOnly`). Reads NBT / DataComponents (`melody` + `playing`, with `minecraft:` fallback on `1.21.1` / `26.1.2` for IM `0.8.6`) + non-required `NoteBroadcastRequestMixin`.
+- **Iron's Spells 'n Spellbooks** `3.16.4` (`1.20.1-3.16.4` CF `9702213`, `1.21.1-3.16.4` CF `9702219`; backward-compatible with `3.16.3`; absent on `26.1.2`) + Iron's Lib `2.4.0`, Curios (`5.14.1+1.20.1` / `9.6.1+1.21.1`), GeckoLib (`4.8.6` / `4.9.6`), Player Animator (`1.0.2-rc1+1.20` / `2.0.4+1.21.1`). Supported API family `<mc>-3.16.`; anything else falls back cleanly to legacy auras.
 
 ## Notes
 - Aura effects while playing supported modded instruments. Both Genshin Instruments and
   Immersive Melodies are optional backends as of 1.5.0; install either, both, or neither.
 - Instrument jars loaded from Curse Maven (`https://cursemaven.com`) on first build.
-- No mixins.
+- **Mixins, all optional.** Two non-required configs, each gated by an
+  `IMixinConfigPlugin`:
+  - `effectiveinstruments.irons.mixins.json` (package `compat.irons_spellbooks.mixin`,
+    plugin `IronsHookPlugin`): 10 gameplay hooks plus 3 presentation hooks.
+  - `effectiveinstruments.im.mixins.json` (package `compat.immersivemelodies.mixin`,
+    plugin `ImHookPlugin`): `NoteBroadcastRequestMixin`.
+
+  Mixin 0.8.5 annotation processor, MixinGradle 0.7.38, one refmap
+  (`effectiveinstruments.refmap.json`). The plugins verify pinned signatures in the
+  target mod's **raw jar class files** (`util/HookSignatures.modFileReader`).
+  ModLauncher's mixin bytecode provider refuses `getClassNode(name, false)`, so never
+  use it. They publish their decisions as system properties, because mod code must never
+  load a class from a declared mixin package.
+
+## 1.7.0 Architecture (data, selection, sessions, NPCs)
+
+1.7.0 reconciles the published CurseForge 1.6.0 (file 8387034, protocol 5, datapack
+loader) with the GitHub 1.6.0 NPC lineage and includes the Iron's work below (developed
+as 1.6.1, never released). Spec: `Effective_Instruments_Forge_Audit_and_Implementation_Handoff.md`.
+
+- **Data.** Shipped presets/mappings/durability are datapack JSON in the jar, generated
+  from `aura/ShippedAuraDefaults` + `aura/ShippedMappings` (single source of truth).
+  `data/AuraDataReloadListener` only captures `data/<ns>/effectiveinstruments/aura/**`
+  into `data/AuraDataSources`; `AuraRegistry.rebuild(reason)` builds one snapshot from
+  datapacks -> config overrides (`general.allowConfigOverrides`) -> world operator edits
+  (`data/WorldMappingOverrides`, `<world>/effectiveinstruments/mapping_overrides.json`).
+  Rebuild runs at `ServerAboutToStartEvent` and from `OnDatapackSyncEvent` after `/reload`.
+  Mappings: `aura/MappingAssembler` (pure, row-isolated, legacy rules) inside
+  `aura/MappingTable`; `InstrumentAuraMapping`/`MobileInstrumentAuraMapping` are facades.
+  Nothing is written to the config dir (only `_README.txt` if the dir exists).
+  Untouched generated config files/rows defer to the datapack layer.
+- **Selection.** `aura/SelectionRules` (pure; used by server and client) + `SelectionMode`
+  DEFAULT/OFF/EXPLICIT, persisted per performer/tier/instrument in `aura/AuraSelections`
+  (SavedData `effectiveinstruments_mobile_selections`, legacy list still written).
+  The server always answers with `SyncAuraSelectionS2CPacket`; the client keeps no overrides.
+- **Sessions.** `AuraManager` stores the resolved aura *id* and an `InstrumentSession`
+  (instrument + hand or placed block + dimension). `util/GameClock` is the only elapsed
+  check (explicit NEVER). `aura/ActivationWindow` is the note window. `general.enabled`
+  is enforced in `AuraApplicator.apply`, the ticks and particles.
+- **Effects.** `aura/EffectLedger` records accepted contributions per (dimension,
+  target, effect, performer) and settles on release (keep/restore survivors, never touch
+  outside effects). `AuraApplicator.apply(perf, aura, r, d, profile)` is the entry point.
+- **Notes.** `StationaryInstrumentNoteService.processPlayedNote(player, id, hand, pos,
+  NotePhase)` — RELEASE never counts; wear only on the played stack. Durability
+  eligibility: explicit rows, mapped instruments, `effectiveinstruments:instruments` tag.
+- **NPCs.** `performer/ai/PlayInstrumentGoal` (game-time cooldown, session resolution,
+  rechecks, phrases via `NpcCue`), `PerformanceAdmission` (caps + fair waiting),
+  `GoalInstaller` (idempotent + sweep), `CompanionSettings`, `performer/NpcPolicy` (all
+  `[npcs]` toggles), `performer/GenericPerformer` (force_performer, player_proxy_owner,
+  enemy_bard tags), `InstrumentEligibility`.
+- **Client.** `client/widget/SelectorController` (shared by GI widget and IM overlay),
+  `ClientInstrumentData`, `ClientPerformanceStatus`, `ClientDuetCues`.
+- **Network protocol 6** (`EIPacketHandler`, declared directions): adds
+  `SyncInstrumentDataS2CPacket`, `PerformanceStatusS2CPacket`, `DuetCueS2CPacket`.
+- **Commands.** `command/PerformanceCommands` (aura, mapping editor, reset-mappings
+  preview/confirm/restore, bard, data).
+
+## Iron's Spells spell provider (part of 1.7.0)
+
+Spec: `Effective_Instruments_Irons_Spellbooks_Implementation.md`. User docs:
+`docs/IRONS_SPELLS.md`.
+
+- **Action model.** `AuraPreset` carries an `AuraAction`: `LegacyEffects` or
+  `SpellCast`. A spell preset's `effects()` is always empty. Aura JSON is schema 3
+  (`AuraSchema.CURRENT_VERSION`); mapping files are schema 2. `AuraJsonLoader.parseObject`
+  returns `Ok | Skipped | Malformed`.
+- **In-memory replacement.** Two pieces decide which presets are untouched shipped
+  defaults:
+  - `aura/ShippedAuraDefaults` is the generated table of all 84 shipped presets.
+  - `aura/GameplayFingerprint` canonicalizes the gameplay fields
+    (polarity/tiers/duration/radius/effects/action).
+
+  `spell/CatalogResolver` is the pure decision table that combines them with the
+  provider mode, overrides and the provider's view. `spell/DefaultSpellCatalog` holds
+  the 42 instrument pairs and 8 curated spells. Files on disk are never rewritten by a
+  provider change.
+- **Registry.** `AuraRegistry` publishes an immutable volatile `Snapshot` (revision,
+  source and effective presets, `ResolvedAuraCatalog`).
+  - `reload()` is strict: a `ThreadLocal` candidate is built, then published atomically or
+    rejected.
+  - The catalog resolves at `ServerAboutToStartEvent` (`CONFIG_RESOLVED`), on reload, and
+    on `OnDatapackSyncEvent` (`PROVIDER_REFRESH`).
+  - Listeners invalidate spell sessions and resync clients.
+- **Scheduler.** `spell/PerformanceSpellScheduler` is the only place a musical spell is
+  committed. It is fed by `AuraManager.applyAuraNow` (stationary, player and NPC) and
+  `ImmersiveMelodiesAuraHandler` (mobile). Its parts:
+  - `SpellSessionMachine` (pure): IDLE → WARMING → READY → CASTING_COMMIT → COOLDOWN,
+    plus SUSPENDED and UNAVAILABLE.
+  - `CooldownBook` (pure), persisted in `SpellCooldownLedger` (overworld SavedData, on
+    overworld game time).
+  - A per-level fair budget, a reentrancy guard, and a commit reservation before side
+    effects.
+
+  Stop reasons are in `spell/StopReason`; every stop also removes that performer's EI
+  fields.
+- **Provider SPI.** `spell/SpellProvider` and `SpellProviders` are registered by
+  `compat/irons_spellbooks/IronsSpellbooksCompat` only when the plugin's
+  `effectiveinstruments.irons.hooks.decision` property is `apply:<version>`. The parts:
+  - `IronsSpellProvider`.
+  - `IronsCastExecutor`: one native `onCast` with scratch `MagicData`; one
+    `SpellPreCastEvent`/`SpellOnCastEvent` for players; `PerformanceSpellCastEvent` for
+    NPCs.
+  - `NativeSpellAdapter` and `CuratedSpellAdapters`.
+  - `IronsCastScope` (CAST / PULSE / CHILD_SPAWN / PRESENTATION).
+  - `IronsFieldRegistry`: provenance tag `effectiveinstruments_spell_field` in entity
+    persistent data, caps, and fail-closed discard of tagged entities loaded from disk.
+  - `IronsHookBridge`, the only entry point the mixins call.
+- **Targeting.** `aura/TargetPolicy` (pure) and `aura/AuraTargetResolver` serve both
+  legacy and spell auras. Hard exclusions come first, then category profiles, then
+  priority (category → distance → UUID) and the cap. `EntityCategory.IGNORED` is
+  excluded in both polarities.
+  - Player performers resolve ownership through `OwnerResolver` before the legacy
+    classifier.
+  - `EITags.is()` honors both `effective_instruments:` (documented, shipped) and
+    `effectiveinstruments:` tags.
+- **Network.** Iron's packets (protocol 6 since 1.7.0):
+  - `SyncAuraCatalogS2CPacket`: bounded codec, sent on login and after
+    reload/refresh.
+  - `SpellStatusS2CPacket`.
+  - `ClientPresentationC2SPacket`: `particlesMode`/`reducedMotion`.
+  - `SelectAuraC2SPacket` carries `catalogRevision`.
+- **GameTests.** `src/gametest` is its own source set, joined to the mod only in the
+  `gameTestServer` run. Structure `effectiveinstruments:gametest/arena`: relative
+  coordinates count from the structure block, so the floor is at y=1. Generator tests
+  must use a structure in the `effectiveinstruments` namespace, because Forge filters
+  generator tests by structure namespace.
+- **Audit.** `checkCompatAuditInvariant` also rejects:
+  - target-mod FQN string literals outside the owning compat package;
+  - mixin configs whose package or plugin sits outside `compat/<modid>/mixin`, that are
+    `required`, or that list a missing mixin;
+  - client imports outside `client/` packages.
 
 ## 1.5.0 Feature Set
 - **Genshin Instruments demoted to optional backend.** `mods.toml` now declares

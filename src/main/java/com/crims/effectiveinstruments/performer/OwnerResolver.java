@@ -56,12 +56,27 @@ public final class OwnerResolver {
         List<OwnerProvider> snapshot;
         synchronized (OwnerResolver.class) { snapshot = List.copyOf(PROVIDERS); }
         for (OwnerProvider p : snapshot) {
+            if (!NpcPolicy.providerEnabled(p)) continue; // 1.7.0: adapter toggles
             if (p.appliesTo(e)) {
                 Optional<UUID> result = p.ownerOf(e);
                 if (result.isPresent()) return result;
             }
         }
         return ReflectiveOwnerProbe.tryRead(e);
+    }
+
+    /**
+     * 1.7.0: true when a registered provider knows {@code e} has an owner but cannot
+     * resolve it right now. Only consulted when {@link #ownerOf} returned empty.
+     */
+    public static boolean ownershipUnresolved(LivingEntity e) {
+        List<OwnerProvider> snapshot;
+        synchronized (OwnerResolver.class) { snapshot = List.copyOf(PROVIDERS); }
+        for (OwnerProvider p : snapshot) {
+            if (!NpcPolicy.providerEnabled(p)) continue;
+            if (p.appliesTo(e) && p.ownershipUnresolved(e)) return true;
+        }
+        return false;
     }
 
     /**

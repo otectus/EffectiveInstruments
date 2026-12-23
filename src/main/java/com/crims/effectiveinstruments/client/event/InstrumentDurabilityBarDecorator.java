@@ -22,10 +22,10 @@ import net.minecraftforge.registries.ForgeRegistries;
  * More Instruments, Immersive Melodies) so we can't set {@code maxDamage} on
  * their {@link Item} classes — without that, vanilla's own bar code
  * ({@link Item#isBarVisible}, {@link Item#getBarWidth}, {@link Item#getBarColor})
- * never fires. Instead we attach an {@link IItemDecorator} to every item whose
- * mod id is in {@link InstrumentNamespaces#INSTRUMENT_MOD_IDS}; the decorator
- * runs on top of the slot render and draws the bar when the stack has NBT
- * durability tracked.
+ * never fires. Instead we attach an {@link IItemDecorator} to every item; the
+ * decorator draws the bar only when the stack is a tracked instrument in the
+ * server's synced durability view (1.7.0), so explicitly configured third-party
+ * instruments get a bar and accessories never do.
  *
  * <p>The decorator is purely visual — it reads {@link InstrumentDurability}
  * state, it doesn't mutate anything.
@@ -39,16 +39,16 @@ public final class InstrumentDurabilityBarDecorator {
 
     @SubscribeEvent
     public static void onRegisterItemDecorations(final RegisterItemDecorationsEvent event) {
+        // 1.7.0: which items are instruments is decided by the server (explicit
+        // durability rows, mappings, the instruments tag) and is only known after
+        // joining. The decorator is therefore attached to every item and returns
+        // at once (one cached map lookup) for anything that is not tracked.
         int registered = 0;
         for (Item item : ForgeRegistries.ITEMS.getValues()) {
-            ResourceLocation id = ForgeRegistries.ITEMS.getKey(item);
-            if (!InstrumentNamespaces.contains(id)) continue;
             event.register(item, InstrumentDurabilityBarDecorator::renderBar);
             registered++;
         }
-        EffectiveInstrumentsMod.LOGGER.info(
-                "Registered durability-bar decorator for {} potential instrument item(s) (mod ids: {})",
-                registered, InstrumentNamespaces.INSTRUMENT_MOD_IDS);
+        EffectiveInstrumentsMod.LOGGER.debug("Registered the instrument durability-bar decorator on {} item(s)", registered);
     }
 
     /**
@@ -64,7 +64,7 @@ public final class InstrumentDurabilityBarDecorator {
         // SERVER-config-safe accessor — pre-join screens (title, world list,
         // REI/JEI item-preview overlays) render before the SERVER spec is
         // loaded; isDurabilityEnabledSafe returns false in that window.
-        if (!EIServerConfig.isDurabilityEnabledSafe()) return false;
+        if (!InstrumentDurability.durabilityEnabled()) return false;
         if (!InstrumentDurability.isTracked(stack)) return false;
 
         int max = InstrumentDurability.getMax(stack);

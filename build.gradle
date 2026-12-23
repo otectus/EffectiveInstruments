@@ -1,9 +1,25 @@
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+        mavenCentral()
+    }
+    dependencies {
+        // 1.7.0: MixinGradle generates the refmap for the optional, version-gated
+        // compatibility hooks under compat/<modid>/mixin. Pinned release (not the
+        // changing 0.7-SNAPSHOT) so builds are reproducible.
+        classpath 'org.spongepowered:mixingradle:0.7.38'
+    }
+}
+
 plugins {
     id 'eclipse'
     id 'idea'
     id 'maven-publish'
     id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
 }
+
+apply plugin: 'org.spongepowered.mixin'
 
 version = mod_version
 group = mod_group_id
@@ -13,6 +29,32 @@ base {
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+// 1.7.0 dev runtime profiles. Every optional integration stays compileOnly; these
+// flags put the real mod (and its required runtime graph) on the run classpath so
+// runClient / runServer / runGameTestServer exercise the "present" path.
+//   -PdevRuntimeGenshin=true   Genshin Instruments
+//   -PdevRuntimeEmi=true       Even More Instruments (implies Genshin)
+//   -PdevRuntimeIrons=true     Iron's Spells 'n Spellbooks + Iron's Lib, Curios,
+//                              GeckoLib, Player Animator (versions in gradle.properties)
+//   -PdevRuntimeImJar=<path>   Immersive Melodies (not on a Maven; point at a local jar)
+// The default (no flags) is the "everything absent" profile.
+def devGenshin = project.findProperty('devRuntimeGenshin') == 'true' || project.findProperty('devRuntimeEmi') == 'true' || project.findProperty('devRuntimeGenshinLegacy') == 'true'
+def devGenshinLegacy = project.findProperty('devRuntimeGenshinLegacy') == 'true'
+def devEmi = project.findProperty('devRuntimeEmi') == 'true'
+def devIrons = project.findProperty('devRuntimeIrons') == 'true'
+def devIm = project.findProperty('devRuntimeIm') == 'true'
+def devImJar = project.findProperty('devRuntimeImJar')
+
+// 1.7.0: native-spell GameTests live in their own source set so no test code or
+// test-only data ships in the release jar. It compiles against main (including the
+// compileOnly integrations) and joins the mod only in the gameTestServer run.
+sourceSets {
+    gametest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
 
 minecraft {
     mappings channel: mapping_channel, version: mapping_version
@@ -25,6 +67,10 @@ minecraft {
 
             property 'forge.logging.markers', 'REGISTRIES'
             property 'forge.logging.console.level', 'debug'
+            // Dependency mixin refmaps (Iron's) are SRG-named; remap them to the
+            // dev mappings so they apply in runClient / runServer / GameTests.
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
 
             mods {
                 "${mod_id}" {
@@ -40,6 +86,29 @@ minecraft {
         server {
             property 'forge.enabledGameTestNamespaces', mod_id
             args '--nogui'
+        }
+
+        // 1.7.0: headless native-spell GameTests (src/gametest). Run with
+        // -PdevRuntimeIrons=true -PdevRuntimeGenshin=true for the native suite; without
+        // Iron's only the profile check runs, and it fails when the run's profile does not
+        // match the flags, so a missing jar cannot pass silently.
+        gameTestServer {
+            def gtDir = devIrons ? 'run-gametest-irons'
+                    : (devGenshinLegacy ? 'run-gametest-legacy'
+                    : (devGenshin || devIm ? 'run-gametest-backends' : 'run-gametest'))
+            workingDirectory project.file(gtDir)
+            property 'forge.enabledGameTestNamespaces', mod_id
+            property 'forge.logging.console.level', 'info'
+            property 'effectiveinstruments.gametest.expectIrons', devIrons.toString()
+            property 'effectiveinstruments.gametest.expectGenshin', devGenshin.toString()
+            property 'effectiveinstruments.gametest.expectGenshinLegacy', devGenshinLegacy.toString()
+            property 'effectiveinstruments.gametest.expectEmi', devEmi.toString()
+            property 'effectiveinstruments.gametest.expectIm', (devIm || devImJar != null).toString()
+            mods {
+                "${mod_id}" {
+                    source sourceSets.gametest
+                }
+            }
         }
 
         data {
@@ -59,27 +128,71 @@ repositories {
         url = 'https://cursemaven.com'
         content { includeGroup 'curse.maven' }
     }
+    // Iron's Lib and Player Animator (dev runtime profile only).
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+    // Curios (dev runtime profile only).
+    maven {
+        name = 'Curios'
+        url = 'https://maven.theillusivec4.top/'
+        content { includeGroup 'top.theillusivec4.curios' }
+    }
+    // GeckoLib (dev runtime profile only).
+    maven {
+        name = 'GeckoLib'
+        url = 'https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/'
+        content { includeGroup 'software.bernie.geckolib' }
+    }
+    if (devImJar != null) {
+        flatDir { dirs file(devImJar.toString()).parentFile }
+    }
 }
 
 dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 
-    // Genshin Instruments — optional stationary-tier backend (Curse project 848761).
-    // 1.5.0: demoted from `implementation` to `compileOnly`. The runtime quarantine
-    // lives in `compat/genshin/`; absence at runtime is detected via ModList in
-    // GenshinInstrumentsCompat. File ID pinned in gradle.properties so version
-    // bumps touch one file.
-    compileOnly fg.deobf("curse.maven:genshin-instruments-${genshinstruments_project_id}:${genshinstruments_file_id}")
-
-    // Dev convenience: launch with Genshin Instruments at runtime when desired.
-    //   ./gradlew runClient -PdevRuntimeGenshin=true
-    if (project.findProperty("devRuntimeGenshin") == "true") {
-        runtimeOnly fg.deobf("curse.maven:genshin-instruments-${genshinstruments_project_id}:${genshinstruments_file_id}")
+    // Genshin Instruments 5.2 + Architectury API 9.2.14 — optional stationary-tier backend.
+    compileOnly fg.deobf("maven.modrinth:genshin-instruments:${genshinstruments_modrinth_version}")
+    compileOnly fg.deobf("maven.modrinth:architectury-api:${architectury_modrinth_version}")
+    if (devGenshin) {
+        if (devGenshinLegacy) {
+            runtimeOnly fg.deobf("curse.maven:genshin-instruments-${genshinstruments_legacy_project_id}:${genshinstruments_legacy_file_id}")
+        } else {
+            runtimeOnly fg.deobf("maven.modrinth:genshin-instruments:${genshinstruments_modrinth_version}")
+            runtimeOnly fg.deobf("maven.modrinth:architectury-api:${architectury_modrinth_version}")
+        }
     }
 
-    // Even More Instruments — optional soft dependency (Curse project 898118).
-    // compileOnly so the mod loads even when EMI is absent at runtime.
-    compileOnly fg.deobf("curse.maven:even-more-instruments-${evenmoreinstruments_project_id}:${evenmoreinstruments_file_id}")
+    // Even More Instruments 6.2 — optional soft dependency (compileOnly).
+    compileOnly fg.deobf("maven.modrinth:evenmoreinstruments:${evenmoreinstruments_modrinth_version}")
+    if (devEmi) {
+        if (devGenshinLegacy) {
+            runtimeOnly fg.deobf("curse.maven:even-more-instruments-${evenmoreinstruments_legacy_project_id}:${evenmoreinstruments_legacy_file_id}")
+        } else {
+            runtimeOnly fg.deobf("maven.modrinth:evenmoreinstruments:${evenmoreinstruments_modrinth_version}")
+        }
+    }
+
+    // 1.7.1 — Iron's Spells 'n Spellbooks spell provider (1.20.1-3.16.4, compileOnly + never bundled).
+    compileOnly fg.deobf("curse.maven:irons-spells-n-spellbooks-${irons_spellbooks_project_id}:${irons_spellbooks_file_id}")
+    if (devIrons) {
+        runtimeOnly fg.deobf("curse.maven:irons-spells-n-spellbooks-${irons_spellbooks_project_id}:${irons_spellbooks_file_id}")
+        runtimeOnly fg.deobf("maven.modrinth:irons-lib:${irons_lib_modrinth_version}")
+        runtimeOnly fg.deobf("top.theillusivec4.curios:curios-forge:${curios_version}")
+        runtimeOnly fg.deobf("software.bernie.geckolib:geckolib-forge-${minecraft_version}:${geckolib_version}")
+        runtimeOnly fg.deobf("maven.modrinth:playeranimator:${playeranimator_modrinth_version}")
+    }
+
+    gametestCompileOnly fg.deobf("curse.maven:immersive-melodies-${immersive_melodies_project_id}:${immersive_melodies_file_id}")
+    if (devImJar != null) {
+        def imName = file(devImJar.toString()).name.replace('.jar', '')
+        runtimeOnly fg.deobf("blank:${imName}")
+    } else if (devIm) {
+        runtimeOnly fg.deobf("curse.maven:immersive-melodies-${immersive_melodies_project_id}:${immersive_melodies_file_id}")
+    }
 
     // 1.6.0 Phase 2 — Recruits NPC compat: pure-reflection.
     // Recruits is not on Curse Maven (no compileOnly artifact available);
@@ -88,13 +201,32 @@ dependencies {
     // / unavailable mods. mods.toml soft-dep + ModList.isLoaded gate at
     // runtime suffice.
 
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
     // Testing
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+mixin {
+    // One refmap for the main source set; both configs name it.
+    add sourceSets.main, "${mod_id}.refmap.json"
+    // Each config is non-required and owned by a version-gated plugin: an absent or
+    // unsupported target mod disables the whole config before transformation, and a
+    // hook that fails to apply leaves the matching provider unavailable instead of
+    // running native code unfiltered (see compat/*/mixin/*HookPlugin).
+    config "${mod_id}.irons.mixins.json"
+    config "${mod_id}.im.mixins.json"
+}
+
 test {
     useJUnitPlatform()
+    // 1.7.0: ShippedDatapackTest checks the pack-generated defaults under
+    // src/main/resources/data/effectiveinstruments/ against the Java tables;
+    // run with -PregenerateShippedData=true to rewrite them.
+    systemProperty 'ei.projectDir', projectDir.absolutePath
+    systemProperty 'ei.regenerateShippedData', (project.findProperty('regenerateShippedData') ?: 'false').toString()
+    inputs.dir('src/main/resources/data')
 }
 
 processResources {
@@ -127,7 +259,13 @@ jar {
                 'Implementation-Title'    : project.name,
                 'Implementation-Version'  : project.jar.archiveVersion,
                 'Implementation-Vendor'   : mod_authors,
-                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
+                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
+                'MixinConfigs'            : "${mod_id}.irons.mixins.json,${mod_id}.im.mixins.json",
+                // 1.7.0: the published build this release reconciles with (handoff §1).
+                'EI-Baseline-Version'     : published_baseline_version,
+                'EI-Baseline-CurseForge-File': published_baseline_file_id,
+                'EI-Baseline-SHA256'      : published_baseline_sha256,
+                'EI-Network-Protocol'     : '6'
         ])
     }
 
@@ -138,23 +276,35 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
 
+
 // 1.6.0: audit invariant — every per-mod compat package may import only its
 // own mod's classes. A grep audit guards against cross-namespace creep so
 // shipping a new adapter can't accidentally leak `import com.cstav.…` into
 // `aura/AuraManager.java`. Wired into the `check` lifecycle so CI fails
 // the build on violation.
 //
+// 1.7.0 additions:
+//  * fully-qualified type references (not just imports) and string literals that
+//    name a target mod's package are audited too — mixin targets and reflective
+//    probes must live in the owning compat package;
+//  * every mixin config may list only classes under its own compat/<modid>/mixin
+//    package, and its plugin must live there as well;
+//  * dedicated-server safety: no source outside a `client` package may import
+//    net.minecraft.client / com.mojang.blaze3d, and a common-code reference to an
+//    EI client class is only allowed behind DistExecutor.
+//
 // The "modid → import prefix" map below grows alongside compat/<modid>/
-// packages — add a row when adding an adapter in Phases 2–5.
+// packages — add a row when adding an adapter.
 tasks.register('checkCompatAuditInvariant') {
     group = 'verification'
-    description = 'Asserts compat/<modid>/* packages own all imports of their target mod\'s classes.'
+    description = 'Asserts compat/<modid>/* packages own all references to their target mod\'s classes.'
     doLast {
         def srcDir = file("$projectDir/src/main/java/com/crims/effectiveinstruments")
         if (!srcDir.exists()) return
         def rules = [
             // import prefix : allowed source-path substring
             'com.cstav.genshinstrument'   : '/compat/genshin/',
+            'dev.architectury'            : '/compat/genshin/',
             'com.talhanation.recruits'    : '/compat/recruits/',
             'tallestegg.guardvillagers'   : '/compat/guardvillagers/',
             'de.markusbordihn.easynpc'    : '/compat/easy_npc/',
@@ -163,6 +313,7 @@ tasks.register('checkCompatAuditInvariant') {
             'io.redspace.ironsspellbooks' : '/compat/irons_spellbooks/',
             'com.hollingsworth.arsnouveau': '/compat/ars_nouveau/',
             'mca'                         : '/compat/mca/',
+            'net.conczin.mca'             : '/compat/mca/',
             'noppes.npcs'                 : '/compat/customnpcs/',
             'elucent.eidolon'             : '/compat/eidolon/',
             'com.finallion.graveyard'     : '/compat/graveyard/',
@@ -175,29 +326,81 @@ tasks.register('checkCompatAuditInvariant') {
             'com.faux.morevillagers'      : '/compat/morevillagers/',
             'com.elenai.feathers'         : '/compat/domesticationinnovation/',
             'virtuoel.pehkui'             : '/compat/pehkui/',
+            'immersive_melodies'          : '/compat/immersivemelodies/',
+        ]
+        // Package names that are distinctive enough to audit inside string literals
+        // and fully-qualified references too (short prefixes like 'mca' are not).
+        def literalAudited = [
+            'com.cstav.genshinstrument', 'dev.architectury.', 'io.redspace.ironsspellbooks', 'immersive_melodies.'
         ]
         def violations = []
         srcDir.eachFileRecurse(groovy.io.FileType.FILES) { f ->
             if (!f.name.endsWith('.java')) return
             def relPath = f.absolutePath.replace('\\', '/')
-            f.eachLine { line ->
-                if (!line.startsWith('import ')) return
-                def importStmt = line.substring(7).replaceAll(';.*$', '').trim()
-                rules.each { prefix, allowed ->
-                    if (importStmt.startsWith(prefix) && !relPath.contains(allowed)) {
-                        violations << "${relPath}: import ${importStmt} (allowed only under ${allowed})"
+            def text = f.getText('UTF-8')
+            def inClientPackage = relPath.contains('/client/')
+            text.eachLine { rawLine ->
+                def line = rawLine.trim()
+                if (line.startsWith('import ')) {
+                    def importStmt = line.substring(7).replace('static ', '').replaceAll(';.*$', '').trim()
+                    rules.each { prefix, allowed ->
+                        if ((importStmt == prefix || importStmt.startsWith(prefix + '.')) && !relPath.contains(allowed)) {
+                            violations << "${relPath}: import ${importStmt} (allowed only under ${allowed})"
+                        }
+                    }
+                    if (!inClientPackage && (importStmt.startsWith('net.minecraft.client.') || importStmt.startsWith('com.mojang.blaze3d.'))) {
+                        violations << "${relPath}: client-only import ${importStmt} outside a client package"
+                    }
+                    if (!inClientPackage && importStmt.startsWith('com.crims.effectiveinstruments.client.') && !text.contains('DistExecutor')) {
+                        violations << "${relPath}: references EI client class ${importStmt} without DistExecutor"
+                    }
+                    return
+                }
+                if (line.startsWith('//') || line.startsWith('*') || line.startsWith('/*')) return
+                literalAudited.each { pkg ->
+                    if (line.contains(pkg)) {
+                        def owner = rules.find { k, v -> pkg.startsWith(k) || k.startsWith(pkg.replaceAll('\\.$', '')) }
+                        if (owner != null && !relPath.contains(owner.value)) {
+                            violations << "${relPath}: reference to ${pkg} outside ${owner.value}: ${line}"
+                        }
                     }
                 }
+            }
+        }
+
+        // Mixin configs: every listed class must live in the owning compat mixin package.
+        def mixinOwners = [
+            (mod_id + '.irons.mixins.json'): 'com.crims.effectiveinstruments.compat.irons_spellbooks.mixin',
+            (mod_id + '.im.mixins.json')   : 'com.crims.effectiveinstruments.compat.immersivemelodies.mixin',
+        ]
+        mixinOwners.each { cfgName, pkg ->
+            def cfgFile = file("$projectDir/src/main/resources/${cfgName}")
+            if (!cfgFile.exists()) {
+                violations << "missing mixin config ${cfgName}"
+                return
+            }
+            def cfg = new groovy.json.JsonSlurper().parse(cfgFile)
+            if (cfg.package != pkg) violations << "${cfgName}: package ${cfg.package} must be ${pkg}"
+            if (cfg.plugin == null || !cfg.plugin.toString().startsWith(pkg)) {
+                violations << "${cfgName}: plugin must live under ${pkg}"
+            }
+            if (cfg.required != false) violations << "${cfgName}: must be non-required (version-gated by its plugin)"
+            def listed = [] + (cfg.mixins ?: []) + (cfg.client ?: []) + (cfg.server ?: [])
+            listed.each { name ->
+                def path = file("$projectDir/src/main/java/" + (pkg + '.' + name).replace('.', '/') + '.java')
+                if (!path.exists()) violations << "${cfgName}: listed mixin ${name} has no source under ${pkg}"
             }
         }
         if (!violations.isEmpty()) {
             throw new GradleException(
                 'EI compat audit invariant violated:\n  ' + violations.join('\n  ') + '\n' +
-                'Per-mod adapter packages must own every import of their target mod\'s classes.'
+                'Per-mod adapter packages must own every reference to their target mod\'s classes.'
             )
         }
-        logger.lifecycle('EI compat audit passed (no cross-namespace imports detected).')
+        logger.lifecycle('EI compat audit passed (no cross-namespace references, mixin configs scoped, no client leaks).')
     }
 }
 
 check.dependsOn 'checkCompatAuditInvariant'
+// The GameTests are not run by `check` (they need a server), but they must keep compiling.
+check.dependsOn 'compileGametestJava'

@@ -19,739 +19,163 @@ import java.util.stream.Stream;
 public final class AuraJsonLoader {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
+    /** Hard size limit for one preset file. */
+    static final long MAX_FILE_BYTES = 65536;
+    /** Upper bound of a declared native spell level (the provider clamps to the spell's legal range). */
+    static final int MAX_DECLARED_SPELL_LEVEL = 100;
+    /** Upper bound of an action's extra minimum interval (one hour). */
+    static final int MAX_ACTION_INTERVAL_TICKS = 72_000;
+
     public static Path getAurasDir() {
         return FMLPaths.CONFIGDIR.get().resolve("effective_instruments/auras");
     }
 
-    /**
-     * Stationary positive defaults marker. Bumped to {@code _v2} in 1.4.4 to force
-     * regeneration — the positive-preset table grew from 15 to 31 entries so every
-     * shipped instrument has its own unique positive aura.
-     */
-    private static Path getMarkerFile() {
-        return FMLPaths.CONFIGDIR.get().resolve("effective_instruments/.defaults_generated_v2");
-    }
+    // --- 1.7.0 data model ---
+    //
+    // Shipped defaults are datapack data in the jar
+    // (data/effectiveinstruments/effectiveinstruments/aura/presets/*.json, produced
+    // from ShippedAuraDefaults by ShippedDatapackTest). The config directory is an
+    // optional override layer (server option general.allowConfigOverrides): nothing
+    // is generated, healed or rewritten there any more, so a second launch or reload
+    // never changes a file. Files earlier versions generated keep loading as
+    // overrides; untouched ones are recognised by their gameplay fingerprint.
 
     /**
-     * Distinct marker for the mobile-tier preset defaults added in 1.3.0. Using a
-     * separate marker from {@link #getMarkerFile()} is the non-negotiable migration
-     * detail — upgraded installs already have the stationary marker, so reusing it
-     * would silently skip the new mobile defaults.
-     *
-     * <p>Bumped to {@code _v2} in 1.4.2 so 1.3.x/1.4.x installs regenerate mobile
-     * JSONs with the new {@code icon}/{@code iconSelected} and
-     * {@code showInSelector=true} fields.
+     * Write {@code _README.txt} into the overrides directory when that directory
+     * exists and has no README yet. Never creates the directory and never touches
+     * a preset file.
      */
-    private static Path getMobileMarkerFile() {
-        return FMLPaths.CONFIGDIR.get().resolve("effective_instruments/.mobile_aura_defaults_generated_v2");
-    }
-
-    /**
-     * Distinct marker for the offensive (negative-polarity) preset defaults added in 1.4.0.
-     * Same reasoning as the mobile marker: pre-1.4.0 installs already have the stationary
-     * marker present, so reusing it would silently skip the new offensive defaults.
-     *
-     * <p>Bumped to {@code _v3} in 1.4.4 — the offensive default table doubled in size to
-     * assign a unique offensive counterpart to every shipped instrument (31 stationary
-     * entries, up from 15). Existing installs regenerate their offensive JSONs once.
-     */
-    private static Path getOffensiveMarkerFile() {
-        return FMLPaths.CONFIGDIR.get().resolve("effective_instruments/.offensive_aura_defaults_generated_v3");
-    }
-
-    /**
-     * One entry in the static offensive-defaults table. A single source of truth
-     * for both the first-run write and the load-time presence-check — if either
-     * of those two call sites diverges, users end up in inconsistent states.
-     */
-    private record OffensiveDefault(
-            String id,
-            String displayName,
-            String description,
-            String color,
-            int durationTicks,
-            int sortOrder,
-            boolean stationary,
-            String[][] effects
-    ) {}
-
-    /**
-     * The full table of offensive presets shipped with 1.4.1. Order matches the
-     * original expansion doc §2 table. Both {@link #ensureOffensiveDefaults()}
-     * and {@link #healMissingOffensivePresets()} iterate this — never duplicate.
-     */
-    private static final List<OffensiveDefault> OFFENSIVE_DEFAULTS = List.of(
-            // Stationary (Genshin + EMI). 31 entries — one unique offensive per
-            // shipped instrument. Every effects+amplifier tuple in this table is
-            // distinct (verified by AuraRegistry's uniqueness guard). 1.4.4
-            // fixed the earth_tremor/fathomless_pull tuple duplicate from 1.4.x.
-            new OffensiveDefault("zephyrs_wrath", "Zephyr's Wrath",
-                    "A howling headwind slows and weakens nearby foes", "2E4A5E", 80, 300, true,
-                    new String[][]{{"minecraft:slowness", "1"}, {"minecraft:weakness", "0"}}),
-            new OffensiveDefault("echoes_of_decay", "Echoes of Decay",
-                    "Funerary notes wither and tire nearby foes", "4A3A4A", 100, 301, true,
-                    new String[][]{{"minecraft:wither", "0"}, {"minecraft:mining_fatigue", "0"}}),
-            new OffensiveDefault("withering_bloom", "Withering Bloom",
-                    "Corrupted petals poison and sap nearby foes", "6B2E6B", 100, 302, true,
-                    new String[][]{{"minecraft:poison", "1"}, {"minecraft:weakness", "0"}}),
-            new OffensiveDefault("battle_fanfare", "Battle Fanfare",
-                    "A concussive war beat weakens and slows nearby foes", "7A1F1F", 80, 303, true,
-                    new String[][]{{"minecraft:weakness", "1"}, {"minecraft:slowness", "0"}}),
-            new OffensiveDefault("ebon_dirge", "Ebon Dirge",
-                    "A discordant funeral horn blinds and sickens nearby foes", "2B1F4A", 120, 304, true,
-                    new String[][]{{"minecraft:blindness", "0"}, {"minecraft:nausea", "0"}}),
-            new OffensiveDefault("mischief_melody", "Mischief Melody",
-                    "A jinxing tune blinds and poisons nearby foes", "7A6A1A", 80, 305, true,
-                    new String[][]{{"minecraft:blindness", "0"}, {"minecraft:poison", "0"}}),
-            new OffensiveDefault("earth_tremor", "Earth Tremor",
-                    "A rumbling earth-beat slows and fatigues nearby foes", "5A3A1F", 80, 306, true,
-                    new String[][]{{"minecraft:slowness", "0"}, {"minecraft:mining_fatigue", "1"}}),
-            new OffensiveDefault("storm_drifter", "Storm Drifter",
-                    "An angry riff wears down and slows nearby foes", "3A2A5A", 80, 307, true,
-                    new String[][]{{"minecraft:weakness", "0"}, {"minecraft:slowness", "0"}}),
-            new OffensiveDefault("discordant_chord", "Discordant Chord",
-                    "An unsettling chord slows and saps the stamina of nearby foes", "3A3A4A", 100, 308, true,
-                    new String[][]{{"minecraft:slowness", "0"}, {"minecraft:hunger", "0"}}),
-            new OffensiveDefault("fathomless_pull", "Fathomless Pull",
-                    "Deep resonance drags nearby foes into dizzying currents", "1F3A5A", 120, 309, true,
-                    new String[][]{{"minecraft:nausea", "1"}, {"minecraft:slowness", "0"}}),
-            new OffensiveDefault("winds_of_war", "Winds of War",
-                    "A harsh war-chant withers nearby foes", "5A1F1F", 100, 310, true,
-                    new String[][]{{"minecraft:wither", "0"}}),
-            new OffensiveDefault("bleeding_note", "Bleeding Note",
-                    "A piercing jazz note disorients nearby foes", "5A4A1F", 60, 311, true,
-                    new String[][]{{"minecraft:weakness", "0"}, {"minecraft:levitation", "0"}}),
-            new OffensiveDefault("spectral_wail", "Spectral Wail",
-                    "A ghostly cry nauseates nearby foes", "3A4A4A", 80, 312, true,
-                    new String[][]{{"minecraft:nausea", "2"}}),
-            new OffensiveDefault("obsidian_blast", "Obsidian Blast",
-                    "A concussive brass blast lifts and slows nearby foes", "1A1A1A", 100, 313, true,
-                    new String[][]{{"minecraft:levitation", "0"}, {"minecraft:slowness", "1"}}),
-            new OffensiveDefault("dirge_of_grief", "Dirge of Grief",
-                    "A sorrowful strain withers and sickens nearby foes", "4A2A3A", 120, 314, true,
-                    new String[][]{{"minecraft:wither", "0"}, {"minecraft:nausea", "0"}}),
-            // --- 1.4.4: 16 new offensive stationary presets (one per EMI note-block) ---
-            new OffensiveDefault("skyward_blight", "Skyward Blight",
-                    "An ill wind dulls the wits of nearby foes", "3A4A6E", 80, 315, true,
-                    new String[][]{{"minecraft:nausea", "0"}, {"minecraft:slowness", "0"}}),
-            new OffensiveDefault("rumbling_curse", "Rumbling Curse",
-                    "A low groan weakens and starves nearby foes", "3A2A1F", 100, 316, true,
-                    new String[][]{{"minecraft:hunger", "0"}, {"minecraft:weakness", "0"}}),
-            new OffensiveDefault("thunderous_dirge", "Thunderous Dirge",
-                    "A pounding salvo drains the arms of nearby foes", "4A2A2A", 100, 317, true,
-                    new String[][]{{"minecraft:mining_fatigue", "1"}, {"minecraft:weakness", "0"}}),
-            new OffensiveDefault("drumline_blight", "Drumline Blight",
-                    "A chaotic cadence lifts and staggers nearby foes", "5A2A4A", 80, 318, true,
-                    new String[][]{{"minecraft:levitation", "1"}, {"minecraft:slowness", "1"}}),
-            new OffensiveDefault("artisan_curse", "Artisan's Curse",
-                    "A shrill hat-strike disorients and tires nearby foes", "3A3A1F", 80, 319, true,
-                    new String[][]{{"minecraft:mining_fatigue", "0"}, {"minecraft:nausea", "0"}}),
-            new OffensiveDefault("tolling_entropy", "Tolling Entropy",
-                    "A funeral bell withers and drains nearby foes", "4A3A2A", 120, 320, true,
-                    new String[][]{{"minecraft:weakness", "1"}, {"minecraft:wither", "1"}}),
-            new OffensiveDefault("starlit_malice", "Starlit Malice",
-                    "A cold chime blinds and sickens nearby foes", "2A2A4A", 100, 321, true,
-                    new String[][]{{"minecraft:blindness", "1"}, {"minecraft:nausea", "0"}}),
-            new OffensiveDefault("fleetfoot_fall", "Fleetfoot Fall",
-                    "A swooning trill unsteadies and lifts nearby foes", "3A3A5A", 80, 322, true,
-                    new String[][]{{"minecraft:levitation", "0"}, {"minecraft:slowness", "0"}}),
-            new OffensiveDefault("troubadour_dirge", "Troubadour's Dirge",
-                    "A mournful strum blinds and weakens nearby foes", "4A2A4A", 100, 323, true,
-                    new String[][]{{"minecraft:blindness", "0"}, {"minecraft:weakness", "0"}}),
-            new OffensiveDefault("craftwork_rot", "Craftwork Rot",
-                    "A brittle xylophone run saps hunger and strength from nearby foes", "3A3A2A", 100, 324, true,
-                    new String[][]{{"minecraft:hunger", "0"}, {"minecraft:mining_fatigue", "0"}}),
-            new OffensiveDefault("ironwright_curse", "Ironwright's Curse",
-                    "A leaden toll dulls arms and hands of nearby foes", "2A2A2A", 100, 325, true,
-                    new String[][]{{"minecraft:mining_fatigue", "0"}, {"minecraft:weakness", "0"}}),
-            new OffensiveDefault("pasture_rot", "Pasture Rot",
-                    "A sour cow-bell jangles and sickens nearby foes", "4A3A1F", 120, 326, true,
-                    new String[][]{{"minecraft:nausea", "1"}, {"minecraft:wither", "0"}}),
-            new OffensiveDefault("hearthshade_dirge", "Hearthshade Dirge",
-                    "A hollow drone blinds and withers nearby foes", "2A1A1A", 120, 327, true,
-                    new String[][]{{"minecraft:blindness", "0"}, {"minecraft:wither", "0"}}),
-            new OffensiveDefault("pixel_rot", "Pixel Rot",
-                    "A jagged bit-run tires and slows nearby foes", "3A3A3A", 80, 328, true,
-                    new String[][]{{"minecraft:mining_fatigue", "1"}, {"minecraft:slowness", "1"}}),
-            new OffensiveDefault("wayfinders_lament", "Wayfinder's Lament",
-                    "A sour banjo-twang disorients and slows nearby foes", "4A3A1A", 100, 329, true,
-                    new String[][]{{"minecraft:nausea", "1"}, {"minecraft:slowness", "1"}}),
-            new OffensiveDefault("bellwether_rot", "Bellwether Rot",
-                    "A tolling pling blinds and dulls the arms of nearby foes", "3A2A3A", 100, 330, true,
-                    new String[][]{{"minecraft:blindness", "0"}, {"minecraft:mining_fatigue", "0"}}),
-
-            // Mobile (Immersive Melodies) — each single-effect
-            new OffensiveDefault("gale_shock_mobile", "Gale Shock",
-                    "A sharp whistle stumbles nearby foes", "2E4A5E", 60, 400, false,
-                    new String[][]{{"minecraft:slowness", "0"}}),
-            new OffensiveDefault("calamitys_chant_mobile", "Calamity's Chant",
-                    "A creeping curse poisons nearby foes", "4A3A4A", 60, 401, false,
-                    new String[][]{{"minecraft:poison", "0"}}),
-            new OffensiveDefault("iron_hammer_mobile", "Iron Hammer",
-                    "A sharp percussive hit dulls nearby foes", "3A3A4A", 60, 402, false,
-                    new String[][]{{"minecraft:weakness", "0"}}),
-            new OffensiveDefault("winters_chill_mobile", "Winter's Chill",
-                    "A cold warble chills the feet of nearby foes", "1F3A5A", 60, 403, false,
-                    new String[][]{{"minecraft:slowness", "0"}}),
-            new OffensiveDefault("stone_ward_mobile", "Stone Ward",
-                    "A low drone saps the digging strength of nearby foes", "5A3A1F", 60, 404, false,
-                    new String[][]{{"minecraft:mining_fatigue", "0"}}),
-            new OffensiveDefault("battle_march_mobile", "Battle March",
-                    "A discordant drone imposes weariness on nearby foes", "7A1F1F", 60, 405, false,
-                    new String[][]{{"minecraft:weakness", "0"}}),
-            new OffensiveDefault("war_cry_mobile", "War Cry",
-                    "A brassy blare demoralizes nearby foes", "5A1F1F", 40, 406, false,
-                    new String[][]{{"minecraft:weakness", "0"}}),
-            new OffensiveDefault("war_drum_mobile", "War Drum",
-                    "A steady beat tires nearby foes", "7A6A1A", 60, 407, false,
-                    new String[][]{{"minecraft:slowness", "0"}}),
-            new OffensiveDefault("echoing_chill_mobile", "Echoing Chill",
-                    "A soft tinkle unnerves nearby foes", "2B1F4A", 100, 408, false,
-                    new String[][]{{"minecraft:blindness", "0"}}),
-            new OffensiveDefault("abyssal_rattle_mobile", "Abyssal Rattle",
-                    "A sickening melody nauseates nearby foes", "3A4A4A", 100, 409, false,
-                    new String[][]{{"minecraft:nausea", "1"}}),
-            new OffensiveDefault("soul_tremor_mobile", "Soul Tremor",
-                    "A dark pulse withers nearby foes", "1A1A2A", 80, 410, false,
-                    new String[][]{{"minecraft:wither", "0"}})
-    );
-
-    // --- Default generation ---
-
-    public static void ensureDefaults() {
-        ensureStationaryDefaults();
-        ensureMobileDefaults();
-        ensureOffensiveDefaults();
-    }
-
-    private static void ensureStationaryDefaults() {
-        Path marker = getMarkerFile();
-        if (Files.exists(marker)) return;
-
-        Path aurasDir = getAurasDir();
+    public static void ensureReadme() {
+        Path dir = getAurasDir();
+        if (!Files.isDirectory(dir) || Files.exists(dir.resolve("_README.txt"))) return;
         try {
-            Files.createDirectories(aurasDir);
-
-            // --- Genshin Instruments auras ---
-
-            writeDefaultJson(aurasDir, "zephyrs_blessing", "Zephyr's Blessing",
-                    "A gentle breeze quickens the step of nearby allies", "7FDBCA", 160, 0,
-                    new String[][]{{"minecraft:speed", "0"}},
-                    "effectiveinstruments:textures/gui/aura_zephyrs_blessing.png",
-                    "effectiveinstruments:textures/gui/aura_zephyrs_blessing_selected.png");
-
-            writeDefaultJson(aurasDir, "echoes_of_antiquity", "Echoes of Antiquity",
-                    "Ancient melodies mend the wounds of nearby allies", "D4A574", 160, 1,
-                    new String[][]{{"minecraft:regeneration", "0"}},
-                    "effectiveinstruments:textures/gui/aura_echoes_of_antiquity.png",
-                    "effectiveinstruments:textures/gui/aura_echoes_of_antiquity_selected.png");
-
-            writeDefaultJson(aurasDir, "bloom_veil", "Bloom Veil",
-                    "Nourishes and shields nearby allies with floral energy", "FF88CC", 160, 2,
-                    new String[][]{{"minecraft:absorption", "0"}, {"minecraft:saturation", "0"}},
-                    "effectiveinstruments:textures/gui/aura_bloom_veil.png",
-                    "effectiveinstruments:textures/gui/aura_bloom_veil_selected.png");
-
-            writeDefaultJson(aurasDir, "warcry_cadence", "Warcry Cadence",
-                    "Emboldens nearby allies with strength and resilience", "FF4422", 160, 3,
-                    new String[][]{{"minecraft:strength", "0"}, {"minecraft:resistance", "0"}},
-                    "effectiveinstruments:textures/gui/aura_warcry_cadence.png",
-                    "effectiveinstruments:textures/gui/aura_warcry_cadence_selected.png");
-
-            writeDefaultJson(aurasDir, "moonlit_passage", "Moonlit Passage",
-                    "Grants night sight and safe descent to nearby allies", "6644BB", 260, 4,
-                    new String[][]{{"minecraft:night_vision", "0"}, {"minecraft:slow_falling", "0"}},
-                    "effectiveinstruments:textures/gui/aura_moonlit_passage.png",
-                    "effectiveinstruments:textures/gui/aura_moonlit_passage_selected.png");
-
-            writeDefaultJson(aurasDir, "sunkissed_serenade", "Sunkissed Serenade",
-                    "Fortune favors nearby allies with improved luck", "FFDD44", 200, 5,
-                    new String[][]{{"minecraft:luck", "0"}},
-                    "effectiveinstruments:textures/gui/aura_sunkissed_serenade.png",
-                    "effectiveinstruments:textures/gui/aura_sunkissed_serenade_selected.png");
-
-            writeDefaultJson(aurasDir, "rhythm_of_the_earth", "Rhythm of the Earth",
-                    "Primal beats hasten the hands and spring the step of nearby allies", "CC6633", 160, 6,
-                    new String[][]{{"minecraft:haste", "0"}, {"minecraft:jump_boost", "0"}},
-                    "effectiveinstruments:textures/gui/aura_rhythm_of_the_earth.png",
-                    "effectiveinstruments:textures/gui/aura_rhythm_of_the_earth_selected.png");
-
-            // --- Even More Instruments auras ---
-
-            writeDefaultJson(aurasDir, "wanderers_anthem", "Wanderer's Anthem",
-                    "Quickens stride and lightens step for nearby allies", "B8860B", 160, 7,
-                    new String[][]{{"minecraft:speed", "0"}, {"minecraft:jump_boost", "0"}},
-                    "effectiveinstruments:textures/gui/aura_wanderers_anthem.png",
-                    "effectiveinstruments:textures/gui/aura_wanderers_anthem_selected.png");
-
-            writeDefaultJson(aurasDir, "harmonic_resonance", "Harmonic Resonance",
-                    "Precise harmonies restore and energize nearby allies", "EEEEFF", 160, 8,
-                    new String[][]{{"minecraft:regeneration", "0"}, {"minecraft:haste", "0"}},
-                    "effectiveinstruments:textures/gui/aura_harmonic_resonance.png",
-                    "effectiveinstruments:textures/gui/aura_harmonic_resonance_selected.png");
-
-            writeDefaultJson(aurasDir, "tranquil_current", "Tranquil Current",
-                    "Flowing tones grant water breathing and aquatic grace to nearby allies", "44AACC", 260, 9,
-                    new String[][]{{"minecraft:water_breathing", "0"}, {"minecraft:dolphins_grace", "0"}},
-                    "effectiveinstruments:textures/gui/aura_tranquil_current.png",
-                    "effectiveinstruments:textures/gui/aura_tranquil_current_selected.png");
-
-            writeDefaultJson(aurasDir, "silk_road_vigor", "Silk Road Vigor",
-                    "Fierce melodies drive nearby allies to move and strike with vigor", "FF6644", 160, 10,
-                    new String[][]{{"minecraft:speed", "0"}, {"minecraft:strength", "0"}},
-                    "effectiveinstruments:textures/gui/aura_silk_road_vigor.png",
-                    "effectiveinstruments:textures/gui/aura_silk_road_vigor_selected.png");
-
-            writeDefaultJson(aurasDir, "smoky_allure", "Smoky Allure",
-                    "Charismatic jazz melodies charm villagers into offering better trades", "DAA520", 200, 11,
-                    new String[][]{{"minecraft:hero_of_the_village", "0"}},
-                    "effectiveinstruments:textures/gui/aura_smoky_allure.png",
-                    "effectiveinstruments:textures/gui/aura_smoky_allure_selected.png");
-
-            writeDefaultJson(aurasDir, "ghost_flame", "Ghost Flame",
-                    "Spectral fire shields from flame and emboldens nearby allies", "88CCFF", 200, 12,
-                    new String[][]{{"minecraft:fire_resistance", "0"}, {"minecraft:strength", "0"}},
-                    "effectiveinstruments:textures/gui/aura_ghost_flame.png",
-                    "effectiveinstruments:textures/gui/aura_ghost_flame_selected.png");
-
-            writeDefaultJson(aurasDir, "bulwark_fanfare", "Bulwark Fanfare",
-                    "Triumphant brass fortifies and shields nearby allies", "CC8800", 160, 13,
-                    new String[][]{{"minecraft:resistance", "0"}, {"minecraft:absorption", "1"}},
-                    "effectiveinstruments:textures/gui/aura_bulwark_fanfare.png",
-                    "effectiveinstruments:textures/gui/aura_bulwark_fanfare_selected.png");
-
-            writeDefaultJson(aurasDir, "heartstring_aria", "Heartstring Aria",
-                    "A soaring melody that heals and shields nearby allies", "CC4466", 200, 14,
-                    new String[][]{{"minecraft:regeneration", "0"}, {"minecraft:absorption", "0"}},
-                    "effectiveinstruments:textures/gui/aura_heartstring_aria.png",
-                    "effectiveinstruments:textures/gui/aura_heartstring_aria_selected.png");
-
-            // --- 1.4.4: 16 new positive presets so every shipped instrument has
-            // its own unique positive aura. Each preset below has an effects+amp
-            // tuple distinct from every other preset in this loader (verified by
-            // AuraRegistry's uniqueness guard at load time).
-
-            writeDefaultJson(aurasDir, "skyward_zephyr", "Skyward Zephyr",
-                    "A bright noteplume quickens nearby allies and sharpens their luck", "B4D8FF", 160, 15,
-                    new String[][]{{"minecraft:luck", "0"}, {"minecraft:speed", "0"}},
-                    "effectiveinstruments:textures/gui/aura_skyward_zephyr.png",
-                    "effectiveinstruments:textures/gui/aura_skyward_zephyr_selected.png");
-
-            writeDefaultJson(aurasDir, "rumbling_anthem", "Rumbling Anthem",
-                    "A deep bassline emboldens and feeds nearby allies", "8B4513", 160, 16,
-                    new String[][]{{"minecraft:saturation", "0"}, {"minecraft:strength", "0"}},
-                    "effectiveinstruments:textures/gui/aura_rumbling_anthem.png",
-                    "effectiveinstruments:textures/gui/aura_rumbling_anthem_selected.png");
-
-            writeDefaultJson(aurasDir, "thunderous_cadence", "Thunderous Cadence",
-                    "A pounding drum fuels the arms and hands of nearby allies", "CC3300", 160, 17,
-                    new String[][]{{"minecraft:haste", "0"}, {"minecraft:strength", "0"}},
-                    "effectiveinstruments:textures/gui/aura_thunderous_cadence.png",
-                    "effectiveinstruments:textures/gui/aura_thunderous_cadence_selected.png");
-
-            writeDefaultJson(aurasDir, "drumline_vigor", "Drumline Vigor",
-                    "A sharp snare cadence sets a higher gear for nearby allies", "D2B48C", 160, 18,
-                    new String[][]{{"minecraft:speed", "1"}, {"minecraft:jump_boost", "1"}},
-                    "effectiveinstruments:textures/gui/aura_drumline_vigor.png",
-                    "effectiveinstruments:textures/gui/aura_drumline_vigor_selected.png");
-
-            writeDefaultJson(aurasDir, "artisan_tempo", "Artisan Tempo",
-                    "A crisp hi-hat quickens the hands and fortune of nearby allies", "E0E0E0", 160, 19,
-                    new String[][]{{"minecraft:haste", "0"}, {"minecraft:luck", "0"}},
-                    "effectiveinstruments:textures/gui/aura_artisan_tempo.png",
-                    "effectiveinstruments:textures/gui/aura_artisan_tempo_selected.png");
-
-            writeDefaultJson(aurasDir, "chiming_revival", "Chiming Revival",
-                    "Bright bells mend and win the goodwill of villagers for nearby allies", "FFE066", 200, 20,
-                    new String[][]{{"minecraft:regeneration", "0"}, {"minecraft:hero_of_the_village", "0"}},
-                    "effectiveinstruments:textures/gui/aura_chiming_revival.png",
-                    "effectiveinstruments:textures/gui/aura_chiming_revival_selected.png");
-
-            writeDefaultJson(aurasDir, "starlit_grace", "Starlit Grace",
-                    "A shimmering chime sharpens night sight and aquatic grace for nearby allies", "AACCFF", 260, 21,
-                    new String[][]{{"minecraft:night_vision", "0"}, {"minecraft:dolphins_grace", "0"}},
-                    "effectiveinstruments:textures/gui/aura_starlit_grace.png",
-                    "effectiveinstruments:textures/gui/aura_starlit_grace_selected.png");
-
-            writeDefaultJson(aurasDir, "fleetfoot_lilt", "Fleetfoot Lilt",
-                    "A dancing flute-line lightens the step and speeds nearby allies", "9FE5B3", 160, 22,
-                    new String[][]{{"minecraft:speed", "0"}, {"minecraft:slow_falling", "0"}},
-                    "effectiveinstruments:textures/gui/aura_fleetfoot_lilt.png",
-                    "effectiveinstruments:textures/gui/aura_fleetfoot_lilt_selected.png");
-
-            writeDefaultJson(aurasDir, "troubadour_march", "Troubadour's March",
-                    "A bold ballad emboldens nearby allies and sharpens their night sight", "5A3A6E", 200, 23,
-                    new String[][]{{"minecraft:strength", "0"}, {"minecraft:night_vision", "0"}},
-                    "effectiveinstruments:textures/gui/aura_troubadour_march.png",
-                    "effectiveinstruments:textures/gui/aura_troubadour_march_selected.png");
-
-            writeDefaultJson(aurasDir, "craftwork_rondo", "Craftwork Rondo",
-                    "A bright xylophone run quickens the hands and feeds nearby allies", "F0D67A", 160, 24,
-                    new String[][]{{"minecraft:haste", "0"}, {"minecraft:saturation", "0"}},
-                    "effectiveinstruments:textures/gui/aura_craftwork_rondo.png",
-                    "effectiveinstruments:textures/gui/aura_craftwork_rondo_selected.png");
-
-            writeDefaultJson(aurasDir, "ironwright_anthem", "Ironwright Anthem",
-                    "A tempered xylophone toll braces and quickens nearby allies", "B0B8C0", 160, 25,
-                    new String[][]{{"minecraft:resistance", "0"}, {"minecraft:haste", "0"}},
-                    "effectiveinstruments:textures/gui/aura_ironwright_anthem.png",
-                    "effectiveinstruments:textures/gui/aura_ironwright_anthem_selected.png");
-
-            writeDefaultJson(aurasDir, "pasture_serenade", "Pasture Serenade",
-                    "A warm cow-bell jingle mends and brings fortune to nearby allies", "D9A43C", 200, 26,
-                    new String[][]{{"minecraft:luck", "0"}, {"minecraft:regeneration", "0"}},
-                    "effectiveinstruments:textures/gui/aura_pasture_serenade.png",
-                    "effectiveinstruments:textures/gui/aura_pasture_serenade_selected.png");
-
-            writeDefaultJson(aurasDir, "hearthlight_drone", "Hearthlight Drone",
-                    "A warming drone sharpens night sight and shields from flame for nearby allies", "FF8844", 260, 27,
-                    new String[][]{{"minecraft:night_vision", "0"}, {"minecraft:fire_resistance", "0"}},
-                    "effectiveinstruments:textures/gui/aura_hearthlight_drone.png",
-                    "effectiveinstruments:textures/gui/aura_hearthlight_drone_selected.png");
-
-            writeDefaultJson(aurasDir, "pixel_pulse", "Pixel Pulse",
-                    "A staccato bit-run quickens the hands and springs the step of nearby allies", "66DDAA", 160, 28,
-                    new String[][]{{"minecraft:haste", "1"}, {"minecraft:jump_boost", "1"}},
-                    "effectiveinstruments:textures/gui/aura_pixel_pulse.png",
-                    "effectiveinstruments:textures/gui/aura_pixel_pulse_selected.png");
-
-            writeDefaultJson(aurasDir, "wayfinders_reel", "Wayfinder's Reel",
-                    "A lively banjo reel quickens nearby allies and brings fortune", "CC9933", 160, 29,
-                    new String[][]{{"minecraft:luck", "1"}, {"minecraft:speed", "1"}},
-                    "effectiveinstruments:textures/gui/aura_wayfinders_reel.png",
-                    "effectiveinstruments:textures/gui/aura_wayfinders_reel_selected.png");
-
-            writeDefaultJson(aurasDir, "bellwether_toll", "Bellwether Toll",
-                    "A resonant pling sharpens night sight and quickens the hands of nearby allies", "8F8FFF", 200, 30,
-                    new String[][]{{"minecraft:haste", "0"}, {"minecraft:night_vision", "0"}},
-                    "effectiveinstruments:textures/gui/aura_bellwether_toll.png",
-                    "effectiveinstruments:textures/gui/aura_bellwether_toll_selected.png");
-
-            writeReadme(aurasDir);
-            Files.createFile(marker);
-
-            EffectiveInstrumentsMod.LOGGER.info("Generated default aura presets in {}", aurasDir);
+            writeReadme(dir);
         } catch (IOException e) {
-            EffectiveInstrumentsMod.LOGGER.error("Failed to generate default aura presets", e);
+            EffectiveInstrumentsMod.LOGGER.debug("Could not write aura override README: {}", e.getMessage());
         }
     }
 
-    /**
-     * Generate the mobile-tier preset JSONs (1.3.0+). Guarded by a distinct marker
-     * from the stationary defaults so upgraded installs receive these on their
-     * next boot even if the stationary marker already exists.
-     */
-    private static void ensureMobileDefaults() {
-        Path marker = getMobileMarkerFile();
-        if (Files.exists(marker)) return;
-
-        Path aurasDir = getAurasDir();
-        try {
-            Files.createDirectories(aurasDir);
-
-            // Each mobile preset: single effect, 60-tick duration, radius -1 → mobile default radius.
-            // sortOrder starts at 200 to land below stationary presets (0-14) in any list view.
-            writeMobileDefault(aurasDir, "windstep_mobile", "Windstep",
-                    "A light melody that keeps nearby allies nimble while on the move", "7FDBCA", 60, 200,
-                    "minecraft:speed", 0);
-            writeMobileDefault(aurasDir, "traveler_hum_mobile", "Traveler's Hum",
-                    "A wandering tune that stirs fortune for travellers nearby", "D4A574", 60, 201,
-                    "minecraft:luck", 0);
-            writeMobileDefault(aurasDir, "measured_tempo_mobile", "Measured Tempo",
-                    "A steady rhythm that quickens the hands of nearby allies", "EEEEFF", 60, 202,
-                    "minecraft:haste", 0);
-            writeMobileDefault(aurasDir, "hearthsong_mobile", "Hearthsong",
-                    "A warm hearth-song that slowly mends nearby allies", "CC4466", 60, 203,
-                    "minecraft:regeneration", 0);
-            writeMobileDefault(aurasDir, "earthpulse_mobile", "Earthpulse",
-                    "A deep drone that lightens the step of nearby allies", "CC6633", 60, 204,
-                    "minecraft:jump_boost", 0);
-            writeMobileDefault(aurasDir, "steadfast_drone_mobile", "Steadfast Drone",
-                    "A resolute drone that steels nearby allies against harm", "CC8800", 60, 205,
-                    "minecraft:resistance", 0);
-            writeMobileDefault(aurasDir, "brass_call_mobile", "Brass Call",
-                    "A brassy call that emboldens nearby allies to strike harder", "FF6644", 40, 206,
-                    "minecraft:strength", 0);
-            writeMobileDefault(aurasDir, "march_tap_mobile", "March Tap",
-                    "A marching beat that quickens nearby allies on the road", "B8860B", 60, 207,
-                    "minecraft:speed", 0);
-            writeMobileDefault(aurasDir, "clear_ping_mobile", "Clear Ping",
-                    "A pure tone that sharpens night-sight for nearby allies", "6644BB", 100, 208,
-                    "minecraft:night_vision", 0);
-            writeMobileDefault(aurasDir, "stillwater_mobile", "Stillwater",
-                    "A tranquil resonance that lets nearby allies breathe underwater", "44AACC", 100, 209,
-                    "minecraft:water_breathing", 0);
-            writeMobileDefault(aurasDir, "shade_resonance_mobile", "Shade Resonance",
-                    "A deep, cool resonance that shields nearby allies from flame", "88CCFF", 80, 210,
-                    "minecraft:fire_resistance", 0);
-
-            Files.createFile(marker);
-            EffectiveInstrumentsMod.LOGGER.info("Generated mobile-tier default aura presets");
-        } catch (IOException e) {
-            EffectiveInstrumentsMod.LOGGER.error("Failed to generate mobile-tier default aura presets", e);
-        }
-    }
-
-    /**
-     * Generate the offensive-polarity defaults added in 1.4.0. Each preset carries
-     * {@code "polarity": "negative"} and uses the same sortOrder bands as the
-     * positive tier (300-series for stationary, 400-series for mobile) so they
-     * land together but below the existing presets.
-     */
-    private static void ensureOffensiveDefaults() {
-        Path marker = getOffensiveMarkerFile();
-        if (Files.exists(marker)) return;
-
-        Path aurasDir = getAurasDir();
-        try {
-            Files.createDirectories(aurasDir);
-            for (OffensiveDefault preset : OFFENSIVE_DEFAULTS) {
-                writeOffensiveDefault(aurasDir, preset);
-            }
-            Files.createFile(marker);
-            EffectiveInstrumentsMod.LOGGER.info("Generated offensive default aura presets");
-        } catch (IOException e) {
-            EffectiveInstrumentsMod.LOGGER.error("Failed to generate offensive default aura presets", e);
-        }
-    }
-
-    /**
-     * Load-time self-healing: after the initial preset list is assembled,
-     * verify every entry from {@link #OFFENSIVE_DEFAULTS} has a corresponding
-     * JSON file on disk. If any are missing (partial initial-write, user
-     * deleted by accident, etc.), regenerate them and return the list of
-     * IDs that needed healing. Callers should re-run {@link #loadAll()} to
-     * pick up the regenerated files.
-     *
-     * <p>This runs regardless of the marker file — the marker is an
-     * optimisation, not a correctness gate.
-     */
-    public static List<String> healMissingOffensivePresets() {
-        Path aurasDir = getAurasDir();
-        List<String> healed = new ArrayList<>();
-        try {
-            if (!Files.isDirectory(aurasDir)) {
-                Files.createDirectories(aurasDir);
-            }
-            for (OffensiveDefault preset : OFFENSIVE_DEFAULTS) {
-                Path file = aurasDir.resolve(preset.id() + ".json");
-                if (Files.exists(file)) continue;
-                try {
-                    writeOffensiveDefault(aurasDir, preset);
-                    healed.add(preset.id());
-                } catch (IOException e) {
-                    EffectiveInstrumentsMod.LOGGER.warn(
-                            "Failed to heal missing offensive preset '{}': {}", preset.id(), e.getMessage());
-                }
-            }
-        } catch (IOException e) {
-            EffectiveInstrumentsMod.LOGGER.warn(
-                    "Failed to open auras directory for presence-check: {}", e.getMessage());
-        }
-        if (!healed.isEmpty()) {
-            EffectiveInstrumentsMod.LOGGER.info(
-                    "Regenerated {} missing offensive preset file(s): {}", healed.size(), healed);
-        }
-        return healed;
-    }
-
-    private static void writeOffensiveDefault(Path aurasDir, OffensiveDefault def) throws IOException {
-        if (def.stationary()) {
-            writeOffensiveStationaryDefault(aurasDir, def.id(), def.displayName(), def.description(),
-                    def.color(), def.durationTicks(), def.sortOrder(), def.effects());
-        } else {
-            // Mobile defaults are single-effect; flatten the 2D array back to scalar args.
-            String effectId = def.effects()[0][0];
-            int amplifier = Integer.parseInt(def.effects()[0][1]);
-            writeOffensiveMobileDefault(aurasDir, def.id(), def.displayName(), def.description(),
-                    def.color(), def.durationTicks(), def.sortOrder(), effectId, amplifier);
-        }
-    }
-
-    /**
-     * Helper for a multi-effect, stationary offensive preset. Emits
-     * {@code "polarity": "negative"}, stationary-only tiers, and
-     * {@code showInSelector=true}.
-     */
-    private static void writeOffensiveStationaryDefault(
-            Path dir, String id, String displayName, String description,
-            String color, int durationTicks, int sortOrder,
-            String[][] effects
-    ) throws IOException {
-        Path file = dir.resolve(id + ".json");
-        // Preserve user edits across marker bumps (same contract as writeDefaultJson).
-        if (Files.exists(file)) return;
-        JsonObject root = baseOffensiveJson(displayName, description, color, durationTicks, sortOrder);
-        JsonArray tiers = new JsonArray();
-        tiers.add("stationary");
-        root.add("tiers", tiers);
-        root.addProperty("showInSelector", true);
-        appendEffects(root, effects);
-        appendOffensiveIcons(root, id);
-        ConfigIO.writeAtomically(file, GSON.toJson(root));
-    }
-
-    /**
-     * Helper for a single-effect, mobile-only offensive preset. Emits
-     * {@code "polarity": "negative"}, mobile-only tiers, and
-     * {@code showInSelector=false}.
-     */
-    private static void writeOffensiveMobileDefault(
-            Path dir, String id, String displayName, String description,
-            String color, int durationTicks, int sortOrder,
-            String effectId, int amplifier
-    ) throws IOException {
-        Path file = dir.resolve(id + ".json");
-        if (Files.exists(file)) return;
-        JsonObject root = baseOffensiveJson(displayName, description, color, durationTicks, sortOrder);
-        JsonArray tiers = new JsonArray();
-        tiers.add("mobile");
-        root.add("tiers", tiers);
-        root.addProperty("showInSelector", false);
-        appendEffects(root, new String[][]{{effectId, Integer.toString(amplifier)}});
-        appendOffensiveIcons(root, id);
-        ConfigIO.writeAtomically(file, GSON.toJson(root));
-    }
-
-    /**
-     * Emit {@code icon}/{@code iconSelected} fields pointing at the procedurally-
-     * generated offensive PNGs (see {@code tools/gen_offensive_icons.py}). Paths
-     * mirror the positive-preset convention: {@code aura_<id>.png} and
-     * {@code aura_<id>_selected.png} under
-     * {@code assets/effectiveinstruments/textures/gui/}.
-     */
-    private static void appendOffensiveIcons(JsonObject root, String id) {
-        root.addProperty("icon", "effectiveinstruments:textures/gui/aura_" + id + ".png");
-        root.addProperty("iconSelected", "effectiveinstruments:textures/gui/aura_" + id + "_selected.png");
-    }
-
-    private static JsonObject baseOffensiveJson(
-            String displayName, String description, String color, int durationTicks, int sortOrder
-    ) {
+    /** JSON body of a shipped default. Package-private for tests. */
+    static JsonObject shippedDefaultJson(ShippedAuraDefaults.ShippedPreset p) {
         JsonObject root = new JsonObject();
-        root.addProperty(AuraSchema.FIELD, AuraSchema.CURRENT_VERSION);
-        root.addProperty("displayName", displayName);
-        root.addProperty("description", description);
-        root.addProperty("color", color);
+        root.addProperty(AuraSchema.FIELD, AuraSchema.GENERATED_LEGACY_VERSION);
+        root.addProperty("displayName", p.displayName());
+        root.addProperty("description", p.description());
+        root.addProperty("color", p.color());
         root.addProperty("enabled", true);
-        root.addProperty("durationTicks", durationTicks);
+        root.addProperty("durationTicks", p.durationTicks());
         root.addProperty("radius", -1);
-        root.addProperty("sortOrder", sortOrder);
-        root.addProperty("polarity", "negative");
+        root.addProperty("sortOrder", p.sortOrder());
+        if (p.offensive()) {
+            root.addProperty("polarity", "negative");
+        }
+        boolean writeTiers = p.offensive() || p.tier() == ShippedAuraDefaults.Tier.MOBILE;
+        if (writeTiers) {
+            JsonArray tiers = new JsonArray();
+            tiers.add(p.tier() == ShippedAuraDefaults.Tier.STATIONARY ? "stationary" : "mobile");
+            root.add("tiers", tiers);
+        }
+        if (p.showInSelector() != null) {
+            root.addProperty("showInSelector", p.showInSelector());
+        }
+        JsonArray effectsArray = new JsonArray();
+        for (ShippedAuraDefaults.Effect e : p.effects()) {
+            JsonObject eff = new JsonObject();
+            eff.addProperty("effect", e.effectId());
+            eff.addProperty("amplifier", e.amplifier());
+            effectsArray.add(eff);
+        }
+        root.add("effects", effectsArray);
+        root.addProperty("icon", p.iconPath());
+        root.addProperty("iconSelected", p.selectedIconPath());
+
+        JsonObject provenance = new JsonObject();
+        provenance.addProperty("generator", EffectiveInstrumentsMod.MODID);
+        provenance.addProperty("note",
+                "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's "
+                        + "action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/"
+                        + "polarity/radius to keep your own, or set \"provider\": \"legacy\".");
+        provenance.addProperty("gameplayFingerprint", GameplayFingerprint.digest(p.fingerprint()));
+        root.add("_provenance", provenance);
         return root;
-    }
-
-    private static void appendEffects(JsonObject root, String[][] effects) {
-        JsonArray effectsArray = new JsonArray();
-        for (String[] entry : effects) {
-            JsonObject eff = new JsonObject();
-            eff.addProperty("effect", entry[0]);
-            eff.addProperty("amplifier", Integer.parseInt(entry[1]));
-            effectsArray.add(eff);
-        }
-        root.add("effects", effectsArray);
-    }
-
-    /**
-     * Helper for writing a single-effect, mobile-only preset. Emits
-     * {@code "tiers": ["mobile"]}. Ships icon/iconSelected refs so the mobile
-     * picker screen added in 1.4.1 has something to render beyond the letter
-     * fallback. 1.4.2: {@code showInSelector} is now {@code true} so the
-     * stationary overlay can also show mobile presets when an instrument is
-     * mapped to one (rare, but the fallback path in
-     * {@link InstrumentAuraMapping#getAllowedAuras} otherwise hides them).
-     */
-    private static void writeMobileDefault(
-            Path dir, String id, String displayName, String description,
-            String color, int durationTicks, int sortOrder,
-            String effectId, int amplifier
-    ) throws IOException {
-        Path file = dir.resolve(id + ".json");
-        if (Files.exists(file)) return;
-        JsonObject root = new JsonObject();
-        root.addProperty(AuraSchema.FIELD, AuraSchema.CURRENT_VERSION);
-        root.addProperty("displayName", displayName);
-        root.addProperty("description", description);
-        root.addProperty("color", color);
-        root.addProperty("enabled", true);
-        root.addProperty("durationTicks", durationTicks);
-        root.addProperty("radius", -1);
-        root.addProperty("sortOrder", sortOrder);
-
-        JsonArray tiers = new JsonArray();
-        tiers.add("mobile");
-        root.add("tiers", tiers);
-        root.addProperty("showInSelector", true);
-
-        JsonArray effectsArray = new JsonArray();
-        JsonObject eff = new JsonObject();
-        eff.addProperty("effect", effectId);
-        eff.addProperty("amplifier", amplifier);
-        effectsArray.add(eff);
-        root.add("effects", effectsArray);
-
-        root.addProperty("icon", "effectiveinstruments:textures/gui/aura_" + id + ".png");
-        root.addProperty("iconSelected", "effectiveinstruments:textures/gui/aura_" + id + "_selected.png");
-
-        ConfigIO.writeAtomically(file, GSON.toJson(root));
-    }
-
-    private static void writeDefaultJson(Path dir, String id, String displayName, String description,
-                                          String color, int durationTicks, int sortOrder,
-                                          String[][] effects, String icon, String iconSelected) throws IOException {
-        Path file = dir.resolve(id + ".json");
-        // 1.4.4: preserve user edits. If the JSON already exists we skip it so
-        // marker bumps don't clobber customizations. Fresh installs will still
-        // write every preset because the stationary-defaults marker is absent.
-        if (Files.exists(file)) return;
-        JsonObject root = new JsonObject();
-        root.addProperty(AuraSchema.FIELD, AuraSchema.CURRENT_VERSION);
-        root.addProperty("displayName", displayName);
-        root.addProperty("description", description);
-        root.addProperty("color", color);
-        root.addProperty("enabled", true);
-        root.addProperty("durationTicks", durationTicks);
-        root.addProperty("radius", -1);
-        root.addProperty("sortOrder", sortOrder);
-
-        JsonArray effectsArray = new JsonArray();
-        for (String[] entry : effects) {
-            JsonObject eff = new JsonObject();
-            eff.addProperty("effect", entry[0]);
-            eff.addProperty("amplifier", Integer.parseInt(entry[1]));
-            effectsArray.add(eff);
-        }
-        root.add("effects", effectsArray);
-        if (icon != null) root.addProperty("icon", icon);
-        if (iconSelected != null) root.addProperty("iconSelected", iconSelected);
-
-        ConfigIO.writeAtomically(file, GSON.toJson(root));
     }
 
     private static void writeReadme(Path dir) throws IOException {
         String readme = """
-                === Effective Instruments — Aura Preset Format ===
+                === Effective Instruments — Aura Preset Format (schema 3) ===
 
-                Each .json file in this folder defines one aura preset.
-                The filename (without .json) becomes the aura's internal ID.
+                1.7.0: the shipped presets are datapack data inside the mod jar
+                (data/effectiveinstruments/effectiveinstruments/aura/presets/<id>.json).
+                Datapacks can add or replace presets at
+                data/<namespace>/effectiveinstruments/aura/presets/<id>.json.
+
+                Each .json file in THIS folder is an optional override: with the server
+                option general.allowConfigOverrides = true (the default) a file here
+                replaces the datapack preset with the same ID, or adds a new one.
+                Nothing in this folder is generated or rewritten by the mod.
+                The filename (without .json) becomes the aura's internal ID
+                ([a-z0-9_]+, at most 64 characters).
 
                 --- Fields ---
 
+                schemaVersion (int)     1, 2 or 3. Missing = 1. Newer than 3 is rejected.
                 displayName   (string)  Display name shown in the UI
                 description   (string)  Tooltip description
                 color         (string)  Hex color code without 0x prefix (e.g. "FF8800")
                 enabled       (bool)    Whether this aura appears in the selector
-                durationTicks (int)     How long effects last in ticks (20 ticks = 1 second)
-                radius        (int)     Aura range in blocks. Use -1 for the global default
+                durationTicks (int)     Legacy effects: how long effects last (20 ticks = 1 s).
+                                        Spell actions: how long an NPC performs. Never an alias
+                                        for spell warmup, cooldown, field lifetime or the native
+                                        status-effect duration.
+                radius        (int)     Aura range in blocks. -1 = global default (legacy) or the
+                                        native spell area (spells). For spells EI may only shrink
+                                        the native area, never enlarge it.
                 sortOrder     (int)     UI button ordering (lower = further left)
-                effects       (array)   List of potion effects to apply
+                tiers         (array)   "stationary" and/or "mobile". Missing = ["stationary"]
+                polarity      (string)  "positive" (allies) or "negative" (foes). Missing = positive
+                showInSelector(bool)    Show in the stationary selector. Missing = stationary tier
+                effects       (array)   Legacy payload: potion effects refreshed while playing
                   effect      (string)  Registry name of the effect (see below)
                   amplifier   (int)     Effect level minus 1 (0 = Level I, 1 = Level II, etc.)
+                action        (object)  Schema 3: a native spell instead of effects (see below)
+                provider      (string)  Schema 3, optional: "auto" (default), "legacy" (never
+                                        replace this preset with a spell), or "irons_spells"
+                                        (opt a customized shipped preset into its catalog spell)
                 icon          (string)  Optional. Resource location for the button icon texture
                 iconSelected  (string)  Optional. Resource location for the selected button icon
+                _provenance   (object)  Written by the generator; leave it alone.
+
+                A preset must have either a non-empty "effects" list or an "action".
+                Having both is rejected as ambiguous.
 
                 If icon/iconSelected are omitted, the button shows the first letter
-                of the display name as a fallback.
+                of the display name as a fallback (spell actions show the native spell
+                icon instead).
+
+                --- Spell action (requires Iron's Spells 'n Spellbooks) ---
+
+                "action": {
+                  "type": "irons_spell",
+                  "spell": "irons_spellbooks:healing_circle",
+                  "spellLevel": 1,                  (clamped to the spell's legal range)
+                  "placement": "PERFORMER_GROUND",  (PERFORMER or PERFORMER_GROUND)
+                  "minimumIntervalTicks": 100       (extra EI rate limit; native cooldown still applies)
+                }
+
+                Only spells with a reviewed EI adapter can run: healing_circle, fortify,
+                cleanse, frostwave, heat_surge, shockwave, earthquake, poison_splash.
+                Any other spell id loads but is shown as unavailable. Spell-only presets
+                are unavailable when Iron's is absent or providerMode=LEGACY — EI never
+                invents fallback effects for them.
+
+                --- Shipped defaults and Iron's Spells ---
+
+                The shipped presets are legacy potion-effect definitions. With Iron's
+                installed (providerMode=AUTO), every shipped preset whose gameplay fields
+                are untouched (in the jar, in a datapack, or here) is replaced IN MEMORY
+                by its catalog spell (see /effectiveinstruments spells). Files are never
+                rewritten: removing Iron's or selecting providerMode=LEGACY restores the
+                effects.
 
                 --- Common Effect IDs ---
 
@@ -787,104 +211,166 @@ public final class AuraJsonLoader {
                     { "effect": "minecraft:fire_resistance", "amplifier": 0 }
                   ]
                 }
+
+                --- Example Spell Aura ---
+
+                Create a file called "sanctuary_song.json" with:
+                {
+                  "schemaVersion": 3,
+                  "displayName": "Sanctuary Song",
+                  "description": "Create a healing circle around the musician.",
+                  "color": "E9C979",
+                  "enabled": true,
+                  "tiers": ["stationary"],
+                  "polarity": "positive",
+                  "radius": -1,
+                  "showInSelector": true,
+                  "action": {
+                    "type": "irons_spell",
+                    "spell": "irons_spellbooks:healing_circle",
+                    "spellLevel": 1,
+                    "placement": "PERFORMER_GROUND",
+                    "minimumIntervalTicks": 100
+                  }
+                }
                 """;
         ConfigIO.writeAtomically(dir.resolve("_README.txt"), readme);
     }
 
     // --- Loading ---
 
+    /** Outcome of parsing one file. */
+    public sealed interface ParseOutcome permits ParseOutcome.Ok, ParseOutcome.Skipped, ParseOutcome.Malformed {
+        /** Successfully parsed preset. */
+        record Ok(AuraPreset preset) implements ParseOutcome {}
+
+        /** Not loadable for a benign reason (future schema, unknown effects only, bad filename). */
+        record Skipped(String file, String reason) implements ParseOutcome {}
+
+        /** Structurally invalid edited data — a strict reload keeps the previous snapshot. */
+        record Malformed(String file, String reason) implements ParseOutcome {}
+    }
+
+    /**
+     * Result of a directory scan.
+     *
+     * @param presets   successfully parsed presets, sorted
+     * @param skipped   benign skips ("file: reason")
+     * @param malformed structural errors ("file: reason")
+     */
+    public record LoadReport(List<AuraPreset> presets, List<String> skipped, List<String> malformed) {
+        public boolean hasMalformed() {
+            return !malformed.isEmpty();
+        }
+    }
+
+    /** Config-directory override presets (bad files skipped and logged). */
     public static List<AuraPreset> loadAll() {
+        return scan().presets();
+    }
+
+    /**
+     * Scan the config-directory override presets. Never throws; every problem is reported in the
+     * returned {@link LoadReport}. Callers decide whether malformed files are fatal
+     * (strict reload) or skipped (boot).
+     */
+    public static LoadReport scan() {
         Path aurasDir = getAurasDir();
+        List<AuraPreset> presets = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        List<String> malformed = new ArrayList<>();
         if (!Files.isDirectory(aurasDir)) {
-            EffectiveInstrumentsMod.LOGGER.warn("Auras directory not found: {}", aurasDir);
-            return List.of();
+            // 1.7.0: the directory is an optional override layer; absence is normal.
+            return new LoadReport(List.of(), List.of(), List.of());
         }
 
-        List<AuraPreset> presets = new ArrayList<>();
         try (Stream<Path> files = Files.list(aurasDir)) {
             files.filter(p -> p.toString().endsWith(".json"))
                     .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                     .forEach(file -> {
+                        ParseOutcome outcome;
                         try {
-                            AuraPreset preset = parseFile(file);
-                            if (preset != null) {
-                                presets.add(preset);
-                            }
+                            outcome = parseFile(file);
                         } catch (Exception e) {
-                            EffectiveInstrumentsMod.LOGGER.warn("Failed to parse aura file '{}': {}",
-                                    file.getFileName(), e.getMessage());
+                            outcome = new ParseOutcome.Malformed(file.getFileName().toString(),
+                                    e.getClass().getSimpleName() + ": " + e.getMessage());
+                        }
+                        if (outcome instanceof ParseOutcome.Ok ok) {
+                            presets.add(ok.preset());
+                        } else if (outcome instanceof ParseOutcome.Skipped s) {
+                            EffectiveInstrumentsMod.LOGGER.warn("Skipping aura file '{}': {}", s.file(), s.reason());
+                            skipped.add(s.file() + ": " + s.reason());
+                        } else if (outcome instanceof ParseOutcome.Malformed m) {
+                            EffectiveInstrumentsMod.LOGGER.warn("Malformed aura file '{}': {}", m.file(), m.reason());
+                            malformed.add(m.file() + ": " + m.reason());
                         }
                     });
         } catch (IOException e) {
             EffectiveInstrumentsMod.LOGGER.error("Failed to scan auras directory", e);
+            malformed.add(aurasDir + ": " + e.getMessage());
         }
 
         // Sort by sortOrder, then alphabetically by ID
         presets.sort(Comparator.<AuraPreset>comparingInt(AuraPreset::sortOrder)
                 .thenComparing(AuraPreset::id));
 
-        return presets;
+        return new LoadReport(List.copyOf(presets), List.copyOf(skipped), List.copyOf(malformed));
     }
 
-    @Nullable
-    private static AuraPreset parseFile(Path file) {
+    static ParseOutcome parseFile(Path file) {
         String filename = file.getFileName().toString();
         String id = filename.substring(0, filename.length() - ".json".length());
 
-        if (!id.matches("[a-z0-9_]+")) {
-            EffectiveInstrumentsMod.LOGGER.warn(
-                    "Aura file '{}' has non-conforming ID '{}' (expected [a-z0-9_]+), skipping", filename, id);
-            return null;
+        if (!isValidPresetId(id)) {
+            return new ParseOutcome.Skipped(filename, "non-conforming ID '" + id + "' (expected [a-z0-9_]+, at most 64 characters)");
         }
 
         try {
             long fileSize = Files.size(file);
-            if (fileSize > 65536) {
-                EffectiveInstrumentsMod.LOGGER.warn("Aura file '{}' exceeds 64KB ({} bytes), skipping",
-                        filename, fileSize);
-                return null;
+            if (fileSize > MAX_FILE_BYTES) {
+                return new ParseOutcome.Malformed(filename, "exceeds 64KB (" + fileSize + " bytes)");
             }
         } catch (IOException e) {
-            EffectiveInstrumentsMod.LOGGER.warn("Could not check size of aura file '{}': {}", filename, e.getMessage());
-            return null;
+            return new ParseOutcome.Malformed(filename, "could not check size: " + e.getMessage());
         }
 
         String content;
         try {
             content = Files.readString(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            EffectiveInstrumentsMod.LOGGER.warn("Could not read aura file '{}': {}", filename, e.getMessage());
-            return null;
+            return new ParseOutcome.Malformed(filename, "could not read: " + e.getMessage());
         }
 
         JsonObject root;
         try {
             root = GSON.fromJson(content, JsonObject.class);
-        } catch (JsonSyntaxException e) {
-            EffectiveInstrumentsMod.LOGGER.warn("Invalid JSON in aura file '{}': {}", filename, e.getMessage());
-            return null;
+        } catch (JsonParseException e) {
+            return new ParseOutcome.Malformed(filename, "invalid JSON: " + e.getMessage());
         }
-
         if (root == null) {
-            EffectiveInstrumentsMod.LOGGER.warn("Empty aura file: '{}'", filename);
-            return null;
+            return new ParseOutcome.Malformed(filename, "empty file");
         }
+        return parseObject(id, filename, root);
+    }
 
+    /** Preset ids are {@code [a-z0-9_]+} and fit the network codec (64 characters). */
+    public static boolean isValidPresetId(String id) {
+        return id != null && !id.isEmpty() && id.length() <= 64 && id.matches("[a-z0-9_]+");
+    }
+
+    /** Parse an already-decoded preset object. Package-private for tests. */
+    public static ParseOutcome parseObject(String id, String filename, JsonObject root) {
         // schemaVersion — forward-compat gate. Missing field is treated as v1.
+        int schemaVersion = 1;
         if (root.has(AuraSchema.FIELD)) {
-            int version;
-            try {
-                version = root.get(AuraSchema.FIELD).getAsInt();
-            } catch (Exception e) {
-                EffectiveInstrumentsMod.LOGGER.warn(
-                        "Aura file '{}' has non-integer schemaVersion, skipping", filename);
-                return null;
+            JsonElement v = root.get(AuraSchema.FIELD);
+            if (!v.isJsonPrimitive() || !v.getAsJsonPrimitive().isNumber()) {
+                return new ParseOutcome.Malformed(filename, "non-integer schemaVersion");
             }
-            if (version > AuraSchema.CURRENT_VERSION) {
-                EffectiveInstrumentsMod.LOGGER.warn(
-                        "Aura file '{}' has schemaVersion {} which is newer than this mod supports ({}), skipping",
-                        filename, version, AuraSchema.CURRENT_VERSION);
-                return null;
+            schemaVersion = v.getAsInt();
+            if (schemaVersion > AuraSchema.CURRENT_VERSION) {
+                return new ParseOutcome.Skipped(filename, "schemaVersion " + schemaVersion
+                        + " is newer than this mod supports (" + AuraSchema.CURRENT_VERSION + ")");
             }
         }
 
@@ -903,32 +389,79 @@ public final class AuraJsonLoader {
         }
 
         // enabled
-        boolean enabled = root.has("enabled") ? root.get("enabled").getAsBoolean() : true;
+        Boolean enabledVal = optionalBoolean(root, "enabled");
+        if (enabledVal == null && root.has("enabled")) {
+            return new ParseOutcome.Malformed(filename, "'enabled' must be a boolean");
+        }
+        boolean enabled = enabledVal == null || enabledVal;
 
         // durationTicks. 1.4.9 (RECS §2.8): clamp at parse time. Hostile or
         // mistakenly-edited JSON could otherwise queue a 24000-tick (20 min)
         // effect that lingers far past AuraApplicator.clear's expected window.
-        int rawDuration = root.has("durationTicks") ? root.get("durationTicks").getAsInt() : 160;
-        int durationTicks = clampField(rawDuration, 20, 6000, "durationTicks", id);
+        Integer rawDuration = optionalInt(root, "durationTicks");
+        if (rawDuration == null && root.has("durationTicks")) {
+            return new ParseOutcome.Malformed(filename, "'durationTicks' must be an integer");
+        }
+        int durationTicks = clampField(rawDuration == null ? 160 : rawDuration, 20, 6000, "durationTicks", id);
 
-        // radius. -1 means "use the global default at apply time"; any other
-        // value is clamped to the same [1, 64] range as the server-config
-        // DEFAULT_RADIUS knob. Without the clamp, an aura with radius 10000
-        // would inflate the AABB scan to a 20k-cube area and TPS-die.
-        int rawRadius = root.has("radius") ? root.get("radius").getAsInt() : -1;
-        int radius = rawRadius < 0 ? -1 : clampField(rawRadius, 1, 64, "radius", id);
+        // radius. -1 means "use the global default at apply time" (legacy) or "the
+        // native spell area" (spells); any other value is clamped to the same [1, 64]
+        // range as the server-config DEFAULT_RADIUS knob. Without the clamp, an aura
+        // with radius 10000 would inflate the AABB scan to a 20k-cube area and TPS-die.
+        Integer rawRadius = optionalInt(root, "radius");
+        if (rawRadius == null && root.has("radius")) {
+            return new ParseOutcome.Malformed(filename, "'radius' must be an integer");
+        }
+        int radius = rawRadius == null || rawRadius < 0 ? -1 : clampField(rawRadius, 1, 64, "radius", id);
 
         // sortOrder
-        int sortOrder = root.has("sortOrder") ? root.get("sortOrder").getAsInt() : 100;
+        Integer rawSort = optionalInt(root, "sortOrder");
+        int sortOrder = rawSort == null ? 100 : rawSort;
+
+        // provider (schema 3)
+        PresetMetadata.ProviderOverride override = PresetMetadata.ProviderOverride.NONE;
+        if (root.has("provider")) {
+            String raw = root.get("provider").isJsonPrimitive() ? root.get("provider").getAsString() : null;
+            override = PresetMetadata.ProviderOverride.fromJson(raw);
+            if (override == null) {
+                return new ParseOutcome.Malformed(filename,
+                        "unknown provider '" + raw + "' (expected auto, legacy or irons_spells)");
+            }
+        }
+
+        // action (schema 3)
+        AuraAction.SpellCast spellAction = null;
+        if (root.has("action")) {
+            if (!root.get("action").isJsonObject()) {
+                return new ParseOutcome.Malformed(filename, "'action' must be an object");
+            }
+            ActionParse ap = parseAction(root.getAsJsonObject("action"));
+            if (ap.error() != null) {
+                return new ParseOutcome.Malformed(filename, ap.error());
+            }
+            spellAction = ap.action();
+        }
 
         // effects
+        boolean declaresEffects = root.has("effects") && root.get("effects").isJsonArray()
+                && root.getAsJsonArray("effects").size() > 0;
+        if (root.has("effects") && !root.get("effects").isJsonArray()) {
+            return new ParseOutcome.Malformed(filename, "'effects' must be an array");
+        }
+        if (spellAction != null && declaresEffects) {
+            return new ParseOutcome.Malformed(filename,
+                    "declares both an active 'action' and 'effects' — ambiguous; remove one of them");
+        }
         List<AuraPreset.EffectEntry> effects = new ArrayList<>();
-        if (root.has("effects") && root.get("effects").isJsonArray()) {
+        if (declaresEffects) {
             for (JsonElement elem : root.getAsJsonArray("effects")) {
                 if (!elem.isJsonObject()) continue;
                 JsonObject effObj = elem.getAsJsonObject();
                 String effectId = getStringOrDefault(effObj, "effect", "");
                 if (effectId.isEmpty()) continue;
+                if (!ResourceLocation.isValidResourceLocation(effectId)) {
+                    return new ParseOutcome.Malformed(filename, "invalid effect id '" + effectId + "'");
+                }
 
                 MobEffect mobEffect = ForgeRegistries.MOB_EFFECTS.getValue(new ResourceLocation(effectId));
                 if (mobEffect == null) {
@@ -936,20 +469,20 @@ public final class AuraJsonLoader {
                     continue;
                 }
 
-                int rawAmplifier = effObj.has("amplifier") ? effObj.get("amplifier").getAsInt() : 0;
-                int amplifier = Math.max(0, Math.min(rawAmplifier, 4));
-                if (rawAmplifier != amplifier) {
+                Integer rawAmplifier = optionalInt(effObj, "amplifier");
+                int amp0 = rawAmplifier == null ? 0 : rawAmplifier;
+                int amplifier = Math.max(0, Math.min(amp0, 4));
+                if (amp0 != amplifier) {
                     EffectiveInstrumentsMod.LOGGER.warn(
                             "Aura '{}': effect '{}' amplifier {} clamped to {} (valid range 0-4)",
-                            id, effectId, rawAmplifier, amplifier);
+                            id, effectId, amp0, amplifier);
                 }
                 effects.add(new AuraPreset.EffectEntry(mobEffect, amplifier));
             }
         }
 
-        if (effects.isEmpty()) {
-            EffectiveInstrumentsMod.LOGGER.warn("Aura '{}' has no valid effects, skipping", id);
-            return null;
+        if (spellAction == null && effects.isEmpty()) {
+            return new ParseOutcome.Skipped(filename, "no valid effects and no action");
         }
 
         // icon (optional)
@@ -960,20 +493,89 @@ public final class AuraJsonLoader {
         Set<BuffTier> supportedTiers = parseTiers(root, id);
 
         // showInSelector (optional). Default: visible iff this preset supports the stationary tier.
-        boolean showInSelector = root.has("showInSelector")
-                ? root.get("showInSelector").getAsBoolean()
-                : supportedTiers.contains(BuffTier.STATIONARY);
+        Boolean sel = optionalBoolean(root, "showInSelector");
+        boolean showInSelector = sel != null ? sel : supportedTiers.contains(BuffTier.STATIONARY);
 
         // polarity (optional, 1.4.0+). Missing/unknown → positive (pre-1.4.0 behavior).
         Polarity polarity = parsePolarity(root, id);
 
-        return new AuraPreset(
-                id, displayName, description, color, effects,
+        // provenance + replacement-layer facts
+        String fingerprint = GameplayFingerprint.of(root);
+        String declaredDigest = null;
+        if (root.has("_provenance") && root.get("_provenance").isJsonObject()) {
+            JsonObject prov = root.getAsJsonObject("_provenance");
+            if (prov.has("gameplayFingerprint") && prov.get("gameplayFingerprint").isJsonPrimitive()) {
+                declaredDigest = prov.get("gameplayFingerprint").getAsString();
+            }
+        }
+        boolean descriptionIsDefault = false;
+        boolean iconIsDefault = false;
+        Optional<ShippedAuraDefaults.ShippedPreset> shipped = ShippedAuraDefaults.byId(id);
+        if (shipped.isPresent()) {
+            String descRaw = root.has("description") && root.get("description").isJsonPrimitive()
+                    ? root.get("description").getAsString() : null;
+            descriptionIsDefault = shipped.get().description().equals(descRaw);
+            String iconRaw = root.has("icon") && root.get("icon").isJsonPrimitive()
+                    ? root.get("icon").getAsString() : null;
+            iconIsDefault = iconRaw == null || shipped.get().iconPath().equals(iconRaw);
+        }
+        PresetMetadata meta = new PresetMetadata(schemaVersion, override, fingerprint, declaredDigest,
+                descriptionIsDefault, iconIsDefault);
+
+        AuraAction action = spellAction != null ? spellAction : new AuraAction.LegacyEffects(effects);
+        return new ParseOutcome.Ok(new AuraPreset(
+                id, displayName, description, color, spellAction != null ? List.of() : effects,
                 durationTicks, radius, enabled, sortOrder,
                 iconTexture, selectedIconTexture,
                 supportedTiers, showInSelector,
-                polarity
-        );
+                polarity, action, meta
+        ));
+    }
+
+    /** Parsed action or a structural error message. */
+    record ActionParse(@Nullable AuraAction.SpellCast action, @Nullable String error) {}
+
+    /** Validate and parse a schema-3 {@code action} object. Package-private for tests. */
+    static ActionParse parseAction(JsonObject obj) {
+        String type = getStringOrDefault(obj, "type", "");
+        if (!AuraAction.SpellCast.TYPE_IRONS.equals(type)) {
+            return new ActionParse(null, "unsupported action type '" + type + "' (expected '"
+                    + AuraAction.SpellCast.TYPE_IRONS + "')");
+        }
+        String spell = getStringOrDefault(obj, "spell", "");
+        if (spell.isEmpty() || !ResourceLocation.isValidResourceLocation(spell) || spell.indexOf(':') < 0) {
+            return new ActionParse(null, "action.spell must be a namespaced resource id, got '" + spell + "'");
+        }
+        int level = 1;
+        if (obj.has("spellLevel")) {
+            Integer l = optionalInt(obj, "spellLevel");
+            if (l == null || l < 1 || l > MAX_DECLARED_SPELL_LEVEL) {
+                return new ActionParse(null, "action.spellLevel must be an integer in 1.." + MAX_DECLARED_SPELL_LEVEL);
+            }
+            level = l;
+        }
+        AuraAction.Placement placement = AuraAction.Placement.PERFORMER;
+        if (obj.has("placement")) {
+            String raw = obj.get("placement").isJsonPrimitive() ? obj.get("placement").getAsString() : null;
+            placement = AuraAction.Placement.fromJson(raw);
+            if (placement == null) {
+                return new ActionParse(null, "action.placement must be PERFORMER or PERFORMER_GROUND");
+            }
+        } else if (com.crims.effectiveinstruments.spell.DefaultSpellCatalog.CatalogSpell.bySpellId(spell)
+                .map(com.crims.effectiveinstruments.spell.DefaultSpellCatalog.CatalogSpell::groundPlaced)
+                .orElse(false)) {
+            placement = AuraAction.Placement.PERFORMER_GROUND;
+        }
+        int interval = 0;
+        if (obj.has("minimumIntervalTicks")) {
+            Integer i = optionalInt(obj, "minimumIntervalTicks");
+            if (i == null || i < 0 || i > MAX_ACTION_INTERVAL_TICKS) {
+                return new ActionParse(null, "action.minimumIntervalTicks must be an integer in 0.." + MAX_ACTION_INTERVAL_TICKS);
+            }
+            interval = i;
+        }
+        return new ActionParse(new AuraAction.SpellCast(AuraAction.SpellCast.PROVIDER_IRONS,
+                new ResourceLocation(spell), level, placement, interval), null);
     }
 
     private static Polarity parsePolarity(JsonObject root, String auraId) {
@@ -1033,6 +635,25 @@ public final class AuraJsonLoader {
 
     private static String getStringOrDefault(JsonObject obj, String key, String def) {
         return obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsString() : def;
+    }
+
+    @Nullable
+    private static Integer optionalInt(JsonObject obj, String key) {
+        if (!obj.has(key)) return null;
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) return null;
+        double d = el.getAsDouble();
+        if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d)) return null;
+        if (d > Integer.MAX_VALUE || d < Integer.MIN_VALUE) return null;
+        return (int) d;
+    }
+
+    @Nullable
+    private static Boolean optionalBoolean(JsonObject obj, String key) {
+        if (!obj.has(key)) return null;
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) return null;
+        return el.getAsBoolean();
     }
 
     /**

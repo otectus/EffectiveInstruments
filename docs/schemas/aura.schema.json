@@ -2,12 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/otectus/EffectiveInstruments/blob/main/docs/schemas/aura.schema.json",
   "title": "Effective Instruments — Aura Preset",
-  "description": "Schema for a single aura preset JSON file under config/effective_instruments/auras/",
+  "description": "Schema for a single aura preset JSON file: datapack data/<namespace>/effectiveinstruments/aura/presets/<id>.json, or an optional override in config/effective_instruments/auras/. A preset applies either legacy potion 'effects' or, with Iron's Spells 'n Spellbooks installed (1.7.0+), a native spell 'action' — never both. Values are case-insensitive where an enum is listed.",
   "type": "object",
   "properties": {
     "schemaVersion": {
       "type": "integer",
-      "description": "Schema version. Current: 1. Files with a newer version than the running mod supports are rejected.",
+      "description": "Schema version. Current: 3 (1.7.0). Versions 1 and 2 load unchanged. A file with a newer version than the running mod supports is skipped (logged), never half-loaded.",
       "minimum": 1,
       "default": 1
     },
@@ -17,19 +17,30 @@
     },
     "description": {
       "type": ["string", "object"],
-      "description": "Tooltip description. String literal or Component JSON."
+      "description": "Tooltip description. String literal or Component JSON. For an untouched shipped preset replaced by its spell, EI shows the native spell description instead."
     },
     "color": {
       "type": "string",
       "description": "Hex color (6 characters, no 0x or # prefix). Invalid values fall back to FFFFFF.",
       "pattern": "^[0-9A-Fa-f]{6}$"
     },
-    "enabled": { "type": "boolean", "default": true },
-    "durationTicks": { "type": "integer", "minimum": 1, "default": 160 },
+    "enabled": {
+      "type": "boolean",
+      "description": "Disabled presets never play. The flag is preserved when a shipped preset is replaced by its spell.",
+      "default": true
+    },
+    "durationTicks": {
+      "type": "integer",
+      "description": "Legacy effect duration. Clamped to 20..6000 at load. Not used by spell actions (native spells keep their own durations).",
+      "minimum": 20,
+      "maximum": 6000,
+      "default": 160
+    },
     "radius": {
       "type": "integer",
-      "description": "Aura radius in blocks. Use -1 to inherit the global default.",
+      "description": "Aura radius in blocks; -1 inherits the global (or mobile) default. Clamped to 1..64 at load. For a spell action this can only shrink the native spell area, never enlarge it.",
       "minimum": -1,
+      "maximum": 64,
       "default": -1
     },
     "sortOrder": {
@@ -37,8 +48,28 @@
       "description": "UI ordering. Lower sorts further left.",
       "default": 100
     },
+    "tiers": {
+      "type": "array",
+      "description": "Tiers this preset supports. Missing = stationary only. Unknown entries are ignored with a warning.",
+      "items": { "type": "string", "enum": ["stationary", "mobile", "STATIONARY", "MOBILE"] }
+    },
+    "polarity": {
+      "type": "string",
+      "description": "positive (support) or negative (offensive). Missing or unknown = positive. Synonyms: support/buff, offensive/debuff.",
+      "enum": ["positive", "negative", "support", "offensive", "buff", "debuff", "POSITIVE", "NEGATIVE"]
+    },
+    "showInSelector": {
+      "type": "boolean",
+      "description": "Show this preset in the stationary selector. Default: true when the preset supports the stationary tier."
+    },
+    "provider": {
+      "type": "string",
+      "description": "Per-preset override of automatic spell replacement (1.7.0+): auto (follow ironsSpellbooks.providerMode), legacy (always use this file's effects), irons_spells (opt a customized shipped preset into its catalog spell). An unknown value makes the preset malformed.",
+      "enum": ["auto", "default", "legacy", "effects", "irons_spells", "iron_spells", "irons_spellbooks"]
+    },
     "effects": {
       "type": "array",
+      "description": "Legacy potion effects. Mutually exclusive with a non-null 'action'.",
       "minItems": 1,
       "items": {
         "type": "object",
@@ -60,15 +91,55 @@
         "additionalProperties": false
       }
     },
+    "action": {
+      "type": "object",
+      "description": "Native spell action (schema 3, 1.7.0+). Requires the Iron's spell provider; without it the preset is shown as unavailable — EI never invents fallback effects. The spell must be one of EI's eight reviewed adapters, and its polarity and placement must match the adapter.",
+      "required": ["type", "spell"],
+      "properties": {
+        "type": { "type": "string", "enum": ["irons_spell"] },
+        "spell": {
+          "type": "string",
+          "description": "Namespaced Iron's spell id. Reviewed: irons_spellbooks:healing_circle, fortify, cleanse (support); frostwave, heat_surge, shockwave, earthquake, poison_splash (offensive).",
+          "pattern": "^[a-z0-9_.-]+:[a-z0-9_/.-]+$"
+        },
+        "spellLevel": {
+          "type": "integer",
+          "description": "Spell level; the native maximum for the spell also applies.",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 1
+        },
+        "placement": {
+          "type": "string",
+          "description": "Where the spell is cast. Defaults from the catalog: PERFORMER_GROUND for Healing Circle, Earthquake and Poison Splash; PERFORMER otherwise.",
+          "enum": ["PERFORMER", "PERFORMER_GROUND"]
+        },
+        "minimumIntervalTicks": {
+          "type": "integer",
+          "description": "Extra minimum gap between this preset's casts; the server's stationary/mobile minimum and the native cooldown still apply.",
+          "minimum": 0,
+          "maximum": 72000,
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "icon": {
       "type": "string",
-      "description": "Optional button texture ResourceLocation, e.g. effectiveinstruments:textures/gui/aura_example.png"
+      "description": "Optional button texture ResourceLocation, e.g. effectiveinstruments:textures/gui/aura_example.png. A shipped preset replaced by its spell shows Iron's native spell icon while it keeps the default icon."
     },
     "iconSelected": {
       "type": "string",
       "description": "Optional selected-state button texture ResourceLocation"
+    },
+    "_provenance": {
+      "type": "object",
+      "description": "Written by EI on shipped defaults (1.7.0+): generator, note and gameplayFingerprint. Informational; EI recognizes untouched shipped presets by recomputing the gameplay fingerprint, so editing or deleting this block changes nothing."
     }
   },
-  "required": ["effects"],
+  "oneOf": [
+    { "required": ["effects"], "not": { "required": ["action"] } },
+    { "required": ["action"], "not": { "required": ["effects"] } }
+  ],
   "additionalProperties": true
 }

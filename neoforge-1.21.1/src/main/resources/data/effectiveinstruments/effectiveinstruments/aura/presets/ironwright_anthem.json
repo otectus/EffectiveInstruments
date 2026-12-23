@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Ironwright Anthem",
+  "description": "A tempered xylophone toll braces and quickens nearby allies",
+  "color": "B0B8C0",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 25,
+  "effects": [
+    {
+      "effect": "minecraft:resistance",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:haste",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_ironwright_anthem.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_ironwright_anthem_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:d17b1a00b50c013be1c61b81"
+  }
+}

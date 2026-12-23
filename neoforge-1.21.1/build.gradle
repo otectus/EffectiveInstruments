@@ -1,0 +1,310 @@
+plugins {
+    id 'java-library'
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.neoforged.moddev' version '2.0.150'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = "${mod_id}-neoforge-1.21.1"
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+def devGenshin = project.findProperty('devRuntimeGenshin') == 'true' || project.findProperty('devRuntimeEmi') == 'true' || project.findProperty('devRuntimeGenshinLegacy') == 'true'
+def devGenshinLegacy = project.findProperty('devRuntimeGenshinLegacy') == 'true'
+def devEmi = project.findProperty('devRuntimeEmi') == 'true'
+def devIrons = project.findProperty('devRuntimeIrons') == 'true'
+def devIm = project.findProperty('devRuntimeIm') == 'true'
+def devImJar = project.findProperty('devRuntimeImJar')
+
+sourceSets {
+    gametest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
+configurations {
+    gametestCompileOnly.extendsFrom(configurations.compileOnly)
+    gametestRuntimeOnly.extendsFrom(configurations.runtimeOnly)
+}
+
+neoForge {
+    version = neoforge_version
+
+    if (parchment_version?.trim() && parchment_mc_version?.trim()) {
+        parchment {
+            mappingsVersion = parchment_version
+            minecraftVersion = parchment_mc_version
+        }
+    }
+
+    addModdingDependenciesTo sourceSets.gametest
+
+    mods {
+        "${mod_id}" {
+            sourceSet sourceSets.main
+        }
+        "${mod_id}_gametest" {
+            sourceSet sourceSets.gametest
+        }
+    }
+
+    runs {
+        configureEach {
+            logLevel = org.slf4j.event.Level.INFO
+            loadedMods = [mods."${mod_id}"]
+        }
+        client {
+            client()
+            gameDirectory = project.file('run-client')
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        }
+        server {
+            server()
+            gameDirectory = project.file('run-server')
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            sourceSet = sourceSets.gametest
+            loadedMods = [mods."${mod_id}", mods."${mod_id}_gametest"]
+            def gtDir = devIrons ? 'run-gametest-irons'
+                    : (devGenshinLegacy ? 'run-gametest-legacy'
+                    : (devGenshin || devIm ? 'run-gametest-backends' : 'run-gametest'))
+            gameDirectory = project.file(gtDir)
+            systemProperty 'neoforge.enabledGameTestNamespaces', mod_id
+            systemProperty 'effectiveinstruments.gametest.expectIrons', devIrons.toString()
+            systemProperty 'effectiveinstruments.gametest.expectGenshin', devGenshin.toString()
+            systemProperty 'effectiveinstruments.gametest.expectGenshinLegacy', devGenshinLegacy.toString()
+            systemProperty 'effectiveinstruments.gametest.expectEmi', devEmi.toString()
+            systemProperty 'effectiveinstruments.gametest.expectIm', (devIm || devImJar != null).toString()
+        }
+        data {
+            data()
+            gameDirectory = project.file('run-data')
+            programArguments.addAll('--mod', mod_id, '--all', '--output', file('src/generated/resources/').absolutePath, '--existing', file('src/main/resources/').absolutePath)
+        }
+    }
+
+    unitTest {
+        enable()
+        testedMod = mods."${mod_id}"
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'Curse Maven'
+        url = 'https://cursemaven.com'
+        content { includeGroup 'curse.maven' }
+    }
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+    if (devImJar != null) {
+        flatDir { dirs file(devImJar.toString()).parentFile }
+    }
+}
+
+dependencies {
+    compileOnly "maven.modrinth:genshin-instruments:${genshinstruments_modrinth_version}"
+    compileOnly "maven.modrinth:architectury-api:${architectury_modrinth_version}"
+    compileOnly "maven.modrinth:evenmoreinstruments:${evenmoreinstruments_modrinth_version}"
+    compileOnly "curse.maven:irons-spells-n-spellbooks-${irons_spellbooks_project_id}:${irons_spellbooks_file_id}"
+
+    if (devGenshin) {
+        if (devGenshinLegacy) {
+            gametestRuntimeOnly "maven.modrinth:genshin-instruments:${genshinstruments_legacy_modrinth_version}"
+        } else {
+            gametestRuntimeOnly "maven.modrinth:genshin-instruments:${genshinstruments_modrinth_version}"
+            gametestRuntimeOnly "maven.modrinth:architectury-api:${architectury_modrinth_version}"
+        }
+    }
+    if (devEmi) {
+        if (devGenshinLegacy) {
+            gametestRuntimeOnly "maven.modrinth:evenmoreinstruments:${evenmoreinstruments_legacy_modrinth_version}"
+        } else {
+            gametestRuntimeOnly "maven.modrinth:evenmoreinstruments:${evenmoreinstruments_modrinth_version}"
+        }
+    }
+    if (devIrons) {
+        def geckoVer = project.findProperty('devRuntimeGeckolib') ?: geckolib_modrinth_version
+        gametestRuntimeOnly "curse.maven:irons-spells-n-spellbooks-${irons_spellbooks_project_id}:${irons_spellbooks_file_id}"
+        gametestRuntimeOnly "maven.modrinth:irons-lib:${irons_lib_modrinth_version}"
+        gametestRuntimeOnly "maven.modrinth:curios:${curios_modrinth_version}"
+        gametestRuntimeOnly "maven.modrinth:geckolib:${geckoVer}"
+        gametestRuntimeOnly "curse.maven:player-animator-${playeranimator_project_id}:${playeranimator_file_id}"
+    }
+
+    gametestCompileOnly "maven.modrinth:immersive-melodies:${immersive_melodies_modrinth_version}"
+    if (devImJar != null) {
+        def imName = file(devImJar.toString()).name.replace('.jar', '')
+        gametestRuntimeOnly "blank:${imName}"
+    } else if (devIm) {
+        gametestRuntimeOnly "maven.modrinth:immersive-melodies:${immersive_melodies_modrinth_version}"
+    }
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+    systemProperty 'ei.projectDir', projectDir.absolutePath
+    systemProperty 'ei.regenerateShippedData', (project.findProperty('regenerateShippedData') ?: 'false').toString()
+    inputs.dir('src/main/resources/data')
+}
+
+processResources {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neoforge_version       : neoforge_version,
+            neoforge_version_range : neoforge_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mod_description        : mod_description,
+    ]
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/neoforge.mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties
+    }
+}
+
+jar {
+    manifest {
+        attributes([
+                'Specification-Title'    : mod_id,
+                'Specification-Vendor'   : mod_authors,
+                'Specification-Version'  : '1',
+                'Implementation-Title'  : project.name,
+                'Implementation-Version': mod_version,
+                'Implementation-Vendor' : mod_authors,
+                'EI-Network-Protocol'   : '6'
+        ])
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+tasks.register('checkCompatAuditInvariant') {
+    group = 'verification'
+    description = 'Asserts compat/<modid>/* packages own all references to their target mod\'s classes.'
+    doLast {
+        def srcDir = file("$projectDir/src/main/java/com/crims/effectiveinstruments")
+        if (!srcDir.exists()) return
+        def rules = [
+            'com.cstav.genshinstrument'   : '/compat/genshin/',
+            'dev.architectury'            : '/compat/genshin/',
+            'com.talhanation.recruits'    : '/compat/recruits/',
+            'tallestegg.guardvillagers'   : '/compat/guardvillagers/',
+            'de.markusbordihn.easynpc'    : '/compat/easy_npc/',
+            'com.github.tartaricacid.touhoulittlemaid' : '/compat/touhou_little_maid/',
+            'doggytalents'                : '/compat/doggytalents/',
+            'io.redspace.ironsspellbooks' : '/compat/irons_spellbooks/',
+            'com.hollingsworth.arsnouveau': '/compat/ars_nouveau/',
+            'mca'                         : '/compat/mca/',
+            'net.conczin.mca'             : '/compat/mca/',
+            'noppes.npcs'                 : '/compat/customnpcs/',
+            'elucent.eidolon'             : '/compat/eidolon/',
+            'com.finallion.graveyard'     : '/compat/graveyard/',
+            'com.bobmowzie.mowziesmobs'   : '/compat/mowziesmobs/',
+            'com.github.alexthe666.alexsmobs' : '/compat/alexsmobs/',
+            'com.github.L_Ender.cataclysm': '/compat/cataclysm/',
+            'twilightforest'              : '/compat/twilightforest/',
+            'com.infamous.dungeons_mobs'  : '/compat/dungeons_mobs/',
+            'net.mcreator.borninchaos_v1' : '/compat/born_in_chaos_v1/',
+            'com.faux.morevillagers'      : '/compat/morevillagers/',
+            'com.elenai.feathers'         : '/compat/domesticationinnovation/',
+            'virtuoel.pehkui'             : '/compat/pehkui/',
+            'immersive_melodies'          : '/compat/immersivemelodies/',
+        ]
+        def literalAudited = [
+            'com.cstav.genshinstrument', 'dev.architectury.', 'io.redspace.ironsspellbooks', 'immersive_melodies.'
+        ]
+        def violations = []
+        srcDir.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+            if (!f.name.endsWith('.java')) return
+            def relPath = f.absolutePath.replace('\\', '/')
+            def text = f.getText('UTF-8')
+            def inClientPackage = relPath.contains('/client/')
+            text.eachLine { rawLine ->
+                def line = rawLine.trim()
+                if (line.startsWith('import ')) {
+                    def importStmt = line.substring(7).replace('static ', '').replaceAll(';.*$', '').trim()
+                    rules.each { prefix, allowed ->
+                        if ((importStmt == prefix || importStmt.startsWith(prefix + '.')) && !relPath.contains(allowed)) {
+                            violations << "${relPath}: import ${importStmt} (allowed only under ${allowed})"
+                        }
+                    }
+                    if (!inClientPackage && (importStmt.startsWith('net.minecraft.client.') || importStmt.startsWith('com.mojang.blaze3d.'))) {
+                        violations << "${relPath}: client-only import ${importStmt} outside a client package"
+                    }
+                    if (!inClientPackage && importStmt.startsWith('com.crims.effectiveinstruments.client.') && !text.contains('FMLEnvironment')) {
+                        violations << "${relPath}: references EI client class ${importStmt} without FMLEnvironment guard"
+                    }
+                    return
+                }
+                if (line.startsWith('//') || line.startsWith('*') || line.startsWith('/*')) return
+                literalAudited.each { pkg ->
+                    if (line.contains(pkg)) {
+                        def owner = rules.find { k, v -> pkg.startsWith(k) || k.startsWith(pkg.replaceAll('\\.$', '')) }
+                        if (owner != null && !relPath.contains(owner.value)) {
+                            violations << "${relPath}: reference to ${pkg} outside ${owner.value}: ${line}"
+                        }
+                    }
+                }
+            }
+        }
+        def mixinOwners = [
+            (mod_id + '.irons.mixins.json'): 'com.crims.effectiveinstruments.compat.irons_spellbooks.mixin',
+            (mod_id + '.im.mixins.json')   : 'com.crims.effectiveinstruments.compat.immersivemelodies.mixin',
+        ]
+        mixinOwners.each { cfgName, pkg ->
+            def cfgFile = file("$projectDir/src/main/resources/${cfgName}")
+            if (!cfgFile.exists()) {
+                violations << "missing mixin config ${cfgName}"
+                return
+            }
+            def cfg = new groovy.json.JsonSlurper().parse(cfgFile)
+            if (cfg.package != pkg) violations << "${cfgName}: package ${cfg.package} must be ${pkg}"
+            if (cfg.plugin == null || !cfg.plugin.toString().startsWith(pkg)) {
+                violations << "${cfgName}: plugin must live under ${pkg}"
+            }
+            if (cfg.required != false) violations << "${cfgName}: must be non-required (version-gated by its plugin)"
+            def listed = [] + (cfg.mixins ?: []) + (cfg.client ?: []) + (cfg.server ?: [])
+            listed.each { name ->
+                def path = file("$projectDir/src/main/java/" + (pkg + '.' + name).replace('.', '/') + '.java')
+                if (!path.exists()) violations << "${cfgName}: listed mixin ${name} has no source under ${pkg}"
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException('EI compat audit invariant violated:\n  ' + violations.join('\n  '))
+        }
+        println 'EI compat audit passed (no cross-namespace references, mixin configs scoped, no client leaks).'
+    }
+}
+tasks.named('check').configure {
+    dependsOn 'checkCompatAuditInvariant'
+}

@@ -58,12 +58,11 @@ public final class RecruitPerformer implements IAuraPerformer {
         return RecruitsReflection.findInventoryStack(recruit, stack -> {
             ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
             if (id == null) return false;
-            String ns = id.getNamespace();
             if (InstrumentDurability.isBroken(stack)) return false;
             if (tier == PerformerTier.MOBILE) {
                 return MobileInstrumentAuraMapping.hasMapping(id);
             }
-            return "genshinstrument".equals(ns) || "evenmoreinstruments".equals(ns);
+            return com.crims.effectiveinstruments.performer.InstrumentEligibility.isStationaryInstrument(stack, id);
         });
     }
 

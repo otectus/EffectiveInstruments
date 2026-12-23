@@ -25,7 +25,7 @@ public final class DurabilityTooltipHandler {
     public static void onTooltip(ItemTooltipEvent event) {
         // Fail closed if SERVER config not loaded yet (world-menu tooltip,
         // REI/JEI item preview before world join, etc.).
-        if (!EIServerConfig.isDurabilityEnabledSafe()) return;
+        if (!InstrumentDurability.durabilityEnabled()) return;
 
         if (!InstrumentDurability.isTracked(event.getItemStack())) return;
 
@@ -38,15 +38,34 @@ public final class DurabilityTooltipHandler {
                         ? ChatFormatting.GOLD
                         : ChatFormatting.WHITE;
 
-        MutableComponent line = Component.literal("Instrument Durability: ")
-                .withStyle(ChatFormatting.GRAY)
-                .append(Component.literal(current + "/" + max).withStyle(valueColour));
+        MutableComponent line = Component.translatable("tooltip.effectiveinstruments.durability",
+                        Component.literal(current + "/" + max).withStyle(valueColour))
+                .withStyle(ChatFormatting.GRAY);
 
         event.getToolTip().add(line);
 
         if (current <= 0) {
-            event.getToolTip().add(Component.literal("  Broken — repair on an anvil")
+            event.getToolTip().add(Component.translatable("tooltip.effectiveinstruments.durability.broken")
                     .withStyle(ChatFormatting.DARK_RED));
+        }
+        // 1.7.0 (handoff §6, §8A): the server's repair material and wear policy.
+        net.minecraft.resources.ResourceLocation id =
+                net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(event.getItemStack().getItem());
+        com.crims.effectiveinstruments.config.InstrumentDurabilityConfig.Entry entry =
+                id == null ? null : com.crims.effectiveinstruments.config.InstrumentDurabilityConfig.get(id);
+        if (entry != null && entry.repairMaterial() != null) {
+            net.minecraft.world.item.Item mat = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(entry.repairMaterial());
+            if (mat != null) {
+                event.getToolTip().add(Component.translatable("tooltip.effectiveinstruments.durability.repair",
+                        mat.getDescription(), entry.repairPerUnit()).withStyle(ChatFormatting.DARK_GRAY));
+            }
+        }
+        var policy = com.crims.effectiveinstruments.client.ClientInstrumentData.policy();
+        if (policy != null && event.getFlags().isAdvanced()) {
+            event.getToolTip().add(Component.translatable("tooltip.effectiveinstruments.durability.policy",
+                    policy.costPerNote(), policy.costPerMobilePulse(), policy.offensiveMultiplier(),
+                    Component.translatable(policy.practiceWears() ? "tooltip.effectiveinstruments.yes"
+                            : "tooltip.effectiveinstruments.no")).withStyle(ChatFormatting.DARK_GRAY));
         }
 
         // Aura-system hint. A lot of new players hold an instrument and never

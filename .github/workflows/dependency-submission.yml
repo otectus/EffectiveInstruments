@@ -6,6 +6,14 @@ name: Dependency Submission
 #
 # Only runs on push events (not PRs) because dependency submission requires
 # write access to the dependency graph, which PRs from forks cannot grant.
+#
+# 1.7.0: the run at ec4f328 failed with "The Dependency graph is disabled for
+# this repository" (job annotation). Submission is a repository setting, not a
+# build problem, so the job is opt-in: enable Settings -> Code security ->
+# Dependency graph, then add the repository variable
+# DEPENDENCY_GRAPH_ENABLED=true (Settings -> Secrets and variables -> Actions ->
+# Variables). Until then the job is skipped instead of failing every push.
+# Actions are on their Node 24 majors (Node 20 actions are deprecated).
 on:
   push:
     branches: [ main ]
@@ -15,14 +23,15 @@ permissions:
 
 jobs:
   submit:
+    if: ${{ vars.DEPENDENCY_GRAPH_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
       - name: Submit dependency graph
-        uses: gradle/actions/dependency-submission@v4
+        uses: gradle/actions/dependency-submission@v6

@@ -18,4 +18,13 @@ public interface OwnerProvider {
 
     /** Resolve the owner UUID. Return empty when unknown rather than throwing. */
     Optional<UUID> ownerOf(LivingEntity e);
+
+    /**
+     * 1.7.0: true when {@code e} is known to <em>have</em> an owner that this provider
+     * cannot currently resolve (e.g. an Iron's summon whose summoner is unloaded or in
+     * another dimension and whose last-known owner is not cached). Offensive spell
+     * targeting treats such entities as protected rather than guessing they are
+     * enemies. Default: ownership is never "unresolved".
+     */
+    default boolean ownershipUnresolved(LivingEntity e) { return false; }
 }

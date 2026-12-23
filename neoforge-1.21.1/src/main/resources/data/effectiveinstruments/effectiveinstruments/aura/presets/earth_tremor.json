@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Earth Tremor",
+  "description": "A rumbling earth-beat slows and fatigues nearby foes",
+  "color": "5A3A1F",
+  "enabled": true,
+  "durationTicks": 80,
+  "radius": -1,
+  "sortOrder": 306,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:mining_fatigue",
+      "amplifier": 1
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_earth_tremor.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_earth_tremor_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:820457285e5663a91f3e537c"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Hearthshade Dirge",
+  "description": "A hollow drone blinds and withers nearby foes",
+  "color": "2A1A1A",
+  "enabled": true,
+  "durationTicks": 120,
+  "radius": -1,
+  "sortOrder": 327,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:blindness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:wither",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_hearthshade_dirge.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_hearthshade_dirge_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:5f50f4bff0d6a113c80e1203"
+  }
+}

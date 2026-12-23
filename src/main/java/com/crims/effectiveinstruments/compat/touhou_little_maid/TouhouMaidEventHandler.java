@@ -5,6 +5,7 @@ import com.crims.effectiveinstruments.config.EIServerConfig;
 import net.minecraft.world.entity.Mob;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class TouhouMaidEventHandler {
@@ -18,12 +19,13 @@ public final class TouhouMaidEventHandler {
         if (!(event.getEntity() instanceof Mob mob)) return;
         if (!TouhouMaidReflection.isMaid(mob)) return;
         try {
-            mob.goalSelector.addGoal(GOAL_PRIORITY, new MaidInstrumentGoal(mob));
+            com.crims.effectiveinstruments.performer.ai.GoalInstaller.ensure(mob, GOAL_PRIORITY, () -> new MaidInstrumentGoal(mob));
         } catch (Throwable ignored) {}
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onLivingDeath(LivingDeathEvent event) {
+        if (event.isCanceled() || event.getEntity().level().isClientSide()) return;
         if (!TouhouMaidReflection.isMaid(event.getEntity())) return;
         ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(event.getEntity().getUUID());
     }

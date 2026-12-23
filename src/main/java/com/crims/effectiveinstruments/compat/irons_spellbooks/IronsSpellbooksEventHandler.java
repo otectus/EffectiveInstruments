@@ -5,6 +5,7 @@ import com.crims.effectiveinstruments.config.EIServerConfig;
 import net.minecraft.world.entity.Mob;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class IronsSpellbooksEventHandler {
@@ -18,12 +19,13 @@ public final class IronsSpellbooksEventHandler {
         if (!(event.getEntity() instanceof Mob mob)) return;
         if (!IronsSpellbooksReflection.isMagicSummon(mob)) return;
         try {
-            mob.goalSelector.addGoal(GOAL_PRIORITY, new SummonInstrumentGoal(mob));
+            com.crims.effectiveinstruments.performer.ai.GoalInstaller.ensure(mob, GOAL_PRIORITY, () -> new SummonInstrumentGoal(mob));
         } catch (Throwable ignored) {}
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onLivingDeath(LivingDeathEvent event) {
+        if (event.isCanceled() || event.getEntity().level().isClientSide()) return;
         if (!IronsSpellbooksReflection.isMagicSummon(event.getEntity())) return;
         ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(event.getEntity().getUUID());
     }

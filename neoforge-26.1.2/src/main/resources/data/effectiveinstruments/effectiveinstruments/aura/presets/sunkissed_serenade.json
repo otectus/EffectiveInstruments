@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Sunkissed Serenade",
+  "description": "Fortune favors nearby allies with improved luck",
+  "color": "FFDD44",
+  "enabled": true,
+  "durationTicks": 200,
+  "radius": -1,
+  "sortOrder": 5,
+  "effects": [
+    {
+      "effect": "minecraft:luck",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_sunkissed_serenade.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_sunkissed_serenade_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:d49fde3e7d5f2677689f11f1"
+  }
+}

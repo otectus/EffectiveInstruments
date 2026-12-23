@@ -1,0 +1,169 @@
+package com.crims.effectiveinstruments.gametest;
+
+import com.crims.effectiveinstruments.aura.AuraManager;
+import com.crims.effectiveinstruments.aura.InstrumentSession;
+import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler;
+import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesCompat;
+import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesFreePlay;
+import com.crims.effectiveinstruments.durability.InstrumentDurability;
+import com.crims.effectiveinstruments.event.StationaryInstrumentNoteService;
+import com.crims.effectiveinstruments.performer.PerformerTier;
+import com.crims.effectiveinstruments.performer.PlayerPerformer;
+import com.crims.effectiveinstruments.util.GameClock;
+import immersive_melodies.item.InstrumentItem;
+import immersive_melodies.network.c2s.NoteBroadcastRequest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.TestFunction;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.core.registries.BuiltInRegistries;
+
+import java.util.List;
+
+import static com.crims.effectiveinstruments.gametest.GameTestSupport.player;
+
+/**
+ * Immersive Melodies 0.8.6 integration GameTests: real {@link NoteBroadcastRequest} free-play hook,
+ * quiet screen browsing, autoplay play/pause/resume/deselect NBT state, offhand hand resolution,
+ * and stationary precedence.
+ */
+final class ImmersiveMelodiesGameTests {
+
+    private static final ResourceLocation FLUTE = ResourceLocation.fromNamespaceAndPath("immersive_melodies", "flute");
+    private static final ResourceLocation LYRE = ResourceLocation.fromNamespaceAndPath("genshinstrument", "windsong_lyre");
+
+    static List<TestFunction> tests() {
+        return List.of(
+                GameTestSupport.test("im", "free_play_hook_and_broadcast_activates_and_wears", 80,
+                        ImmersiveMelodiesGameTests::freePlayAndBrowse),
+                GameTestSupport.test("im", "autoplay_pause_resume_and_deselect_lifecycle", 200,
+                        ImmersiveMelodiesGameTests::autoplayLifecycle),
+                GameTestSupport.test("im", "stationary_precedence_and_offhand_support", 100,
+                        ImmersiveMelodiesGameTests::precedenceAndOffhand)
+        );
+    }
+
+    private static void freePlayAndBrowse(GameTestHelper h) {
+        h.assertTrue(ImmersiveMelodiesFreePlay.hookApplied(),
+                "NoteBroadcastRequestMixin did not apply to Immersive Melodies: " + ImmersiveMelodiesFreePlay.hookDetail());
+
+        ServerPlayer p = player(h, "im-freeplay", 0, 0);
+        Item fluteItem = BuiltInRegistries.ITEM.getOptional(FLUTE).orElse(null);
+        h.assertTrue(fluteItem != null && fluteItem != Items.AIR, "immersive_melodies:flute missing");
+        ItemStack flute = new ItemStack(fluteItem);
+        int maxDurability = InstrumentDurability.getMax(flute);
+        p.setItemInHand(InteractionHand.MAIN_HAND, flute);
+
+        // Quiet browse without playing notes: 0 wear and no active aura on pulse
+        ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+        h.assertTrue(ImmersiveMelodiesAuraHandler.lastVerifiedFreePlayTick(p.getUUID()) == GameClock.NEVER,
+                "quiet open should have no verified free-play tick");
+
+        h.startSequence()
+                .thenExecuteAfter(22, () -> {
+                    h.assertTrue(InstrumentDurability.getCurrent(flute) == maxDurability,
+                            "quiet browsing must not wear flute");
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null,
+                            "quiet browsing must not activate mobile aura");
+
+                    // Now send real IM NoteBroadcastRequest packet handling
+                    new NoteBroadcastRequest(60, 100).handle(p);
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.lastVerifiedFreePlayTick(p.getUUID()) != GameClock.NEVER,
+                            "NoteBroadcastRequest.handle must trigger free-play tracking");
+                })
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null, "verified free-play did not activate mobile aura");
+                    h.assertTrue(InstrumentDurability.getCurrent(flute) < maxDurability,
+                            "verified free-play must charge instrument wear on pulse");
+                })
+                .thenExecute(() -> {
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    GameTestSupport.logout(p);
+                })
+                .thenSucceed();
+    }
+
+    private static void autoplayLifecycle(GameTestHelper h) {
+        ServerPlayer p = player(h, "im-autoplay", 0, 0);
+        Item fluteItem = BuiltInRegistries.ITEM.getOptional(FLUTE).orElse(null);
+        h.assertTrue(fluteItem != null && fluteItem != Items.AIR, "immersive_melodies:flute missing");
+        ItemStack flute = new ItemStack(fluteItem);
+        flute.set(InstrumentItem.MELODY, ResourceLocation.fromNamespaceAndPath("immersive_melodies", "test_melody"));
+        flute.set(InstrumentItem.PLAYING, true);
+        p.setItemInHand(InteractionHand.MAIN_HAND, flute);
+
+        h.assertTrue(ImmersiveMelodiesCompat.isMarkedPlaying(flute), "melody + playing=true must be active");
+        ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+
+        h.startSequence()
+                .thenWaitUntil(() -> h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) != null,
+                        "autoplay should activate on pulse"))
+                .thenExecute(() -> {
+                    // Pause: playing=false
+                    flute.set(InstrumentItem.PLAYING, false);
+                    h.assertFalse(ImmersiveMelodiesCompat.isMarkedPlaying(flute), "paused melody must read inactive");
+                })
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view == null, "paused melody should retire after linger");
+                })
+                .thenExecute(() -> {
+                    // Resume: playing=true
+                    flute.set(InstrumentItem.PLAYING, true);
+                    h.assertTrue(ImmersiveMelodiesCompat.isMarkedPlaying(flute), "resumed melody must read active");
+                })
+                .thenWaitUntil(() -> h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) != null,
+                        "resumed autoplay should reactivate"))
+                .thenExecute(() -> {
+                    // Deselect bug check: IM deletes melody while leaving stale playing=true
+                    flute.remove(InstrumentItem.MELODY);
+                    flute.set(InstrumentItem.PLAYING, true);
+                    h.assertFalse(ImmersiveMelodiesCompat.isMarkedPlaying(flute),
+                            "deselected stack with stale playing=true must read inactive");
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    GameTestSupport.logout(p);
+                })
+                .thenSucceed();
+    }
+
+    private static void precedenceAndOffhand(GameTestHelper h) {
+        ServerPlayer p = player(h, "im-offhand", 0, 0);
+        Item fluteItem = BuiltInRegistries.ITEM.getOptional(FLUTE).orElse(null);
+        h.assertTrue(fluteItem != null && fluteItem != Items.AIR, "immersive_melodies:flute missing");
+        ItemStack offFlute = new ItemStack(fluteItem);
+        offFlute.set(InstrumentItem.MELODY, ResourceLocation.fromNamespaceAndPath("immersive_melodies", "test_melody"));
+        offFlute.set(InstrumentItem.PLAYING, true);
+        p.setItemInHand(InteractionHand.OFF_HAND, offFlute);
+
+        PlayerPerformer mobilePerf = new PlayerPerformer(p, PerformerTier.MOBILE);
+        h.assertTrue(mobilePerf.instrumentHand() == InteractionHand.OFF_HAND,
+                "PlayerPerformer(MOBILE) must resolve OFF_HAND when mobile stack is in offhand");
+
+        ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+        h.startSequence()
+                .thenWaitUntil(() -> h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) != null,
+                        "offhand IM instrument should activate"))
+                .thenExecute(() -> {
+                    // Open and play a stationary session -> mobile yields cleanly
+                    AuraManager.onInstrumentOpen(p, new InstrumentSession(LYRE, InteractionHand.MAIN_HAND, null, p.level().dimension()));
+                    StationaryInstrumentNoteService.processPlayedNote(p, LYRE);
+                })
+                .thenWaitUntil(() -> {
+                    var st = ImmersiveMelodiesAuraHandler.status(p.getUUID());
+                    h.assertTrue(st != null && st.suppressed(), "stationary playback must suppress mobile tier");
+                })
+                .thenExecute(() -> {
+                    AuraManager.onInstrumentClose(p);
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    GameTestSupport.logout(p);
+                })
+                .thenSucceed();
+    }
+
+    private ImmersiveMelodiesGameTests() {}
+}

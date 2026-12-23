@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Rumbling Anthem",
+  "description": "A deep bassline emboldens and feeds nearby allies",
+  "color": "8B4513",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 16,
+  "effects": [
+    {
+      "effect": "minecraft:saturation",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:strength",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_rumbling_anthem.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_rumbling_anthem_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:e698e575853c4957ab7e4ead"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Craftwork Rondo",
+  "description": "A bright xylophone run quickens the hands and feeds nearby allies",
+  "color": "F0D67A",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 24,
+  "effects": [
+    {
+      "effect": "minecraft:haste",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:saturation",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_craftwork_rondo.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_craftwork_rondo_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:5ed46624c083d76f2e763936"
+  }
+}

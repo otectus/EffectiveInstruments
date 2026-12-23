@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Bloom Veil",
+  "description": "Nourishes and shields nearby allies with floral energy",
+  "color": "FF88CC",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 2,
+  "effects": [
+    {
+      "effect": "minecraft:absorption",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:saturation",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_bloom_veil.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_bloom_veil_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:3ec92c243eceec82ddd9880e"
+  }
+}

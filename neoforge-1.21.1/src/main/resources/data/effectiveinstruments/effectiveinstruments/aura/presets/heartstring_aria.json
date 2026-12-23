@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Heartstring Aria",
+  "description": "A soaring melody that heals and shields nearby allies",
+  "color": "CC4466",
+  "enabled": true,
+  "durationTicks": 200,
+  "radius": -1,
+  "sortOrder": 14,
+  "effects": [
+    {
+      "effect": "minecraft:regeneration",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:absorption",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_heartstring_aria.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_heartstring_aria_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:de49993ced703f8fb982256a"
+  }
+}

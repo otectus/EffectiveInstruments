@@ -1,0 +1,100 @@
+{
+  "project_slug": "effective-instruments",
+  "project_title": "Effective Instruments",
+  "mod_id": "effectiveinstruments",
+  "publish_to_site": true,
+  "versions": ["1.20.1", "1.21.1", "26.1.2"],
+  "loaders": ["Forge", "NeoForge"],
+  "guides": [
+    {
+      "file": "GETTING_STARTED.md",
+      "slug": "effective-instruments-getting-started",
+      "title": "Effective Instruments: Getting Started",
+      "nav_title": "Getting Started",
+      "section": "players",
+      "order": 1,
+      "summary": "Installing Effective Instruments on Forge 1.20.1, NeoForge 1.21.1, and NeoForge 26.1.2, choosing supported instrument backends, keybinds, and playing your first aura."
+    },
+    {
+      "file": "INSTRUMENTS_AND_AURAS.md",
+      "slug": "effective-instruments-instruments-and-auras",
+      "title": "Effective Instruments: Instruments and Auras",
+      "nav_title": "Instruments & Auras",
+      "section": "players",
+      "order": 2,
+      "summary": "All 42 instruments and 84 positive and offensive auras across stationary and mobile tiers, the selector, targeting rules, and duets."
+    },
+    {
+      "file": "DURABILITY_AND_REPAIR.md",
+      "slug": "effective-instruments-durability-and-repair",
+      "title": "Effective Instruments: Durability and Repair",
+      "nav_title": "Durability & Repair",
+      "section": "players",
+      "order": 3,
+      "summary": "How instrument durability (EIDurability NBT on 1.20.1 and effectiveinstruments:durability Data Components on 1.21.1/26.1.2) wears per note or pulse, broken-state blocking, and anvil combine or material repair recipes."
+    },
+    {
+      "file": "IRONS_SPELLS.md",
+      "slug": "effective-instruments-irons-spells",
+      "title": "Effective Instruments: Iron's Spells Integration",
+      "nav_title": "Iron's Spells Integration",
+      "section": "players",
+      "order": 4,
+      "summary": "Replacing shipped auras with 8 native Iron's Spells area spells, warmup and cooldown pacing, field cleanup, and the 84-aura catalog."
+    },
+    {
+      "file": "NPC_BARDS.md",
+      "slug": "effective-instruments-npc-bards",
+      "title": "Effective Instruments: NPC Bards",
+      "nav_title": "NPC Bards",
+      "section": "players",
+      "order": 5,
+      "summary": "Equipping modded NPCs and summons as bards, companion controls, enemy bards, capacity caps, and audible note-block phrases."
+    },
+    {
+      "file": "COMMANDS.md",
+      "slug": "effective-instruments-commands",
+      "title": "Effective Instruments: Commands",
+      "nav_title": "Commands",
+      "section": "pack-makers",
+      "order": 6,
+      "summary": "Complete reference for /effectiveinstruments aura, status, diagnose, spells, bard, durability, mapping editor, reload, and npc tools."
+    },
+    {
+      "file": "CONFIGURATION.md",
+      "slug": "effective-instruments-configuration",
+      "title": "Effective Instruments: Configuration",
+      "nav_title": "Configuration",
+      "section": "pack-makers",
+      "order": 7,
+      "summary": "Every option in server.toml, client.toml, defaultconfigs, and JSON override layers for auras, targeting, durability, spells, and NPCs."
+    },
+    {
+      "file": "COMPATIBILITY.md",
+      "slug": "effective-instruments-compatibility",
+      "title": "Effective Instruments: Compatibility",
+      "nav_title": "Compatibility",
+      "section": "pack-makers",
+      "order": 8,
+      "summary": "Optional backend quarantine, Iron's Spells version gates, multiplayer protocol 6 sync, and all 9 NPC and library integrations."
+    },
+    {
+      "file": "PACK_AUTHORS.md",
+      "slug": "effective-instruments-pack-authors",
+      "title": "Effective Instruments: Pack Authors",
+      "nav_title": "Pack Authors",
+      "section": "pack-makers",
+      "order": 9,
+      "summary": "Datapack layout, aura schema v3, mapping schema v2, durability files, entity tags, third-party API, and world upgrade notes."
+    },
+    {
+      "file": "FAQ.md",
+      "slug": "effective-instruments-faq",
+      "title": "Effective Instruments: FAQ and Troubleshooting",
+      "nav_title": "FAQ & Troubleshooting",
+      "section": "players",
+      "order": 10,
+      "summary": "Troubleshooting silent instruments, missing spells, targeting exclusions, broken items, stubborn NPCs, and bug-report diagnostics."
+    }
+  ]
+}

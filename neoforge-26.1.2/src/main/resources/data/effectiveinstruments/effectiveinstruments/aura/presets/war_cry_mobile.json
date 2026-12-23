@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "War Cry",
+  "description": "A piercing cry saps nearby foes and exposes them",
+  "color": "5A1F1F",
+  "enabled": true,
+  "durationTicks": 40,
+  "radius": -1,
+  "sortOrder": 406,
+  "polarity": "negative",
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": false,
+  "effects": [
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:glowing",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_war_cry_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_war_cry_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:9aebac88566bf00c212025c1"
+  }
+}

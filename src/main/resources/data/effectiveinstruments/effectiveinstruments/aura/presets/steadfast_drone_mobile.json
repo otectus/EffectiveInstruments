@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Steadfast Drone",
+  "description": "A resolute drone that steels nearby allies against harm",
+  "color": "CC8800",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 205,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:resistance",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_steadfast_drone_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_steadfast_drone_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:9b878d0c9e2e97f2d7cd1928"
+  }
+}

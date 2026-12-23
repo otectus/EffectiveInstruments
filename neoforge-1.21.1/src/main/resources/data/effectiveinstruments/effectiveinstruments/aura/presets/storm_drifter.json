@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Storm Drifter",
+  "description": "An angry riff wears down and slows nearby foes",
+  "color": "3A2A5A",
+  "enabled": true,
+  "durationTicks": 80,
+  "radius": -1,
+  "sortOrder": 307,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_storm_drifter.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_storm_drifter_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:880190a9a37f039e129f6aff"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Fleetfoot Fall",
+  "description": "A swooning trill unsteadies and lifts nearby foes",
+  "color": "3A3A5A",
+  "enabled": true,
+  "durationTicks": 80,
+  "radius": -1,
+  "sortOrder": 322,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:levitation",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_fleetfoot_fall.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_fleetfoot_fall_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:1fbd5f15a39955c8d457018f"
+  }
+}

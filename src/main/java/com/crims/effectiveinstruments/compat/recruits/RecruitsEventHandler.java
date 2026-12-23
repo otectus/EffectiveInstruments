@@ -6,7 +6,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
-import net.minecraftforge.event.entity.living.LivingEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 /**
@@ -40,15 +40,16 @@ public final class RecruitsEventHandler {
         if (!EIServerConfig.NPCS_RECRUITS_ALLOW_PERFORMERS.get()) return;
 
         try {
-            mob.goalSelector.addGoal(GOAL_PRIORITY, new RecruitInstrumentGoal(mob));
+            com.crims.effectiveinstruments.performer.ai.GoalInstaller.ensure(mob, GOAL_PRIORITY, () -> new RecruitInstrumentGoal(mob));
         } catch (Throwable t) {
             // Recruits' goalSelector is typically standard — if injection throws
             // we silently skip rather than crash the join event.
         }
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onLivingDeath(LivingDeathEvent event) {
+        if (event.isCanceled() || event.getEntity().level().isClientSide()) return;
         LivingEntity e = event.getEntity();
         if (!RecruitsReflection.isRecruit(e)) return;
         // Drop the mobile-tier NPC entry if any. AuraManager.PERFORMER_STATES
@@ -61,13 +62,5 @@ public final class RecruitsEventHandler {
      * Belt-and-suspenders: drop the mobile NPC entry on dimension change so a
      * recruit teleported via Recruits' "command" UI doesn't keep a stale state.
      */
-    @SubscribeEvent
-    public static void onLivingChangeDimension(LivingEvent.LivingTickEvent event) {
-        // No-op stub today — placeholder for the per-200-tick re-injection sweep
-        // mentioned in spec §6.3 (Easy NPC profession-swap) which gets shared
-        // across all Goal-based adapters. Phase 3+ may wire this when adding
-        // Easy NPC.
-    }
-
     private RecruitsEventHandler() {}
 }

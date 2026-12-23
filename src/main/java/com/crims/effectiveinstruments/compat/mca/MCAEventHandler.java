@@ -1,10 +1,11 @@
 package com.crims.effectiveinstruments.compat.mca;
 
 import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler;
-import com.crims.effectiveinstruments.config.EIServerConfig;
+import com.crims.effectiveinstruments.performer.NpcPolicy;
 import net.minecraft.world.entity.Mob;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 /**
@@ -19,17 +20,19 @@ public final class MCAEventHandler {
     @SubscribeEvent
     public static void onEntityJoinLevel(EntityJoinLevelEvent event) {
         if (event.getLevel().isClientSide()) return;
-        if (!EIServerConfig.NPCS_ENABLED.get()) return;
+        if (!NpcPolicy.adapterPerformersAllowed(MCACompat.MODID)) return;
         if (!(event.getEntity() instanceof Mob mob)) return;
-        if (!MCAReflection.isMcaVillager(mob)) return;
+        if (!MCAReflection.isMcaVillager(mob) || MCAReflection.isHostileMcaVillager(mob)) return;
         try {
-            mob.goalSelector.addGoal(GOAL_PRIORITY, new MCAInstrumentGoal(mob));
+            com.crims.effectiveinstruments.performer.ai.GoalInstaller.ensure(mob, GOAL_PRIORITY, () -> new MCAInstrumentGoal(mob));
         } catch (Throwable ignored) {}
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onLivingDeath(LivingDeathEvent event) {
-        if (!MCAReflection.isMcaVillager(event.getEntity())) return;
+        if (event.isCanceled() || event.getEntity().level().isClientSide()) return;
+        if (!MCAReflection.isMcaVillager(event.getEntity())
+                && !MCAReflection.isMcaZombieVillager(event.getEntity())) return;
         ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(event.getEntity().getUUID());
     }
 

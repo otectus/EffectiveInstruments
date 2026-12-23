@@ -5,6 +5,7 @@ import com.crims.effectiveinstruments.config.EIServerConfig;
 import net.minecraft.world.entity.Mob;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class DoggyTalentsEventHandler {
@@ -18,12 +19,13 @@ public final class DoggyTalentsEventHandler {
         if (!(event.getEntity() instanceof Mob mob)) return;
         if (!DoggyTalentsReflection.isDog(mob)) return;
         try {
-            mob.goalSelector.addGoal(GOAL_PRIORITY, new DogInstrumentGoal(mob));
+            com.crims.effectiveinstruments.performer.ai.GoalInstaller.ensure(mob, GOAL_PRIORITY, () -> new DogInstrumentGoal(mob));
         } catch (Throwable ignored) {}
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onLivingDeath(LivingDeathEvent event) {
+        if (event.isCanceled() || event.getEntity().level().isClientSide()) return;
         if (!DoggyTalentsReflection.isDog(event.getEntity())) return;
         ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(event.getEntity().getUUID());
     }

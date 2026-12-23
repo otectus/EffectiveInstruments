@@ -1,7 +1,10 @@
 package com.crims.effectiveinstruments.compat.mca;
 
+import com.crims.effectiveinstruments.compat.NpcInteractionGuard;
 import com.crims.effectiveinstruments.config.EIServerConfig;
+import com.crims.effectiveinstruments.performer.NpcPolicy;
 import com.crims.effectiveinstruments.performer.ai.PlayInstrumentGoal;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
 
@@ -22,12 +25,15 @@ public final class MCAInstrumentGoal extends PlayInstrumentGoal {
 
     public MCAInstrumentGoal(Mob villager) {
         super(villager, EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
-        this.cooldownTicks = EIServerConfig.NPCS_PERFORMER_COOLDOWN_TICKS.get();
+        this.cooldownTicks = EIServerConfig.safe(EIServerConfig.NPCS_PERFORMER_COOLDOWN_TICKS, 60);
     }
 
     @Override
     public boolean canUse() {
+        if (!NpcPolicy.adapterPerformersAllowed(MCACompat.MODID)) return false;
+        if (!MCAReflection.isMcaVillager(host) || MCAReflection.isHostileMcaVillager(host)) return false;
         if (MCAReflection.isInCombatState(host)) return false;
+        if (host.level() instanceof ServerLevel sl && NpcInteractionGuard.isNpcBusyOrRestrained(sl, host)) return false;
         return super.canUse();
     }
 }

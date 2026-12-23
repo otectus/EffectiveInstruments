@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Bleeding Note",
+  "description": "A piercing jazz note disorients nearby foes",
+  "color": "5A4A1F",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 311,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:levitation",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_bleeding_note.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_bleeding_note_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:2b87cfe44d562197ea05d642"
+  }
+}

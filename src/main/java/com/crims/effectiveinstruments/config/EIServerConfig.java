@@ -17,6 +17,16 @@ public class EIServerConfig {
     public static final ForgeConfigSpec.IntValue NOTE_THRESHOLD_MIN;
     public static final ForgeConfigSpec.IntValue NOTE_THRESHOLD_WINDOW_TICKS;
     public static final ForgeConfigSpec.BooleanValue DEBUG_MODE;
+    // 1.7.0 general
+    public static final ForgeConfigSpec.BooleanValue ALLOW_CONFIG_OVERRIDES;
+    public static final ForgeConfigSpec.BooleanValue ALLOW_OPERATOR_MAPPING_EDITS;
+    public static final ForgeConfigSpec.IntValue IMMEDIATE_APPLY_MIN_INTERVAL_TICKS;
+    public static final ForgeConfigSpec.BooleanValue PRACTICE_MODE_WEARS_INSTRUMENT;
+    // 1.7.0 duets (handoff §8D)
+    public static final ForgeConfigSpec.BooleanValue DUETS_ENABLED;
+    public static final ForgeConfigSpec.IntValue DUETS_RANGE;
+    public static final ForgeConfigSpec.IntValue DUETS_CUE_COOLDOWN_TICKS;
+    public static final ForgeConfigSpec.BooleanValue DUETS_SOUND;
     // OverwritePolicy itself lives at com.crims.effectiveinstruments.config.OverwritePolicy
 
     public static final ForgeConfigSpec.BooleanValue ALLOW_SELF_BUFF;
@@ -56,6 +66,7 @@ public class EIServerConfig {
     // Offensive auras + durability (added in 1.4.0).
     public static final ForgeConfigSpec.BooleanValue OFFENSIVE_AURAS_ENABLED;
     public static final ForgeConfigSpec.BooleanValue OFFENSIVE_INCLUDE_ALL_NON_PETS;
+    public static final ForgeConfigSpec.EnumValue<OffensivePreset> OFFENSIVE_PRESET;
     public static final ForgeConfigSpec.BooleanValue OFFENSIVE_ALLOW_SELF;
     public static final ForgeConfigSpec.BooleanValue OFFENSIVE_INCLUDE_OTHER_PLAYERS;
     public static final ForgeConfigSpec.BooleanValue OFFENSIVE_INCLUDE_TAMED_PETS;
@@ -72,6 +83,23 @@ public class EIServerConfig {
     // 1.6.0: NPC performer framework master toggles. Empty config block emits
     // no per-mod sections — those land in [npcs.<modid>] subsections (one per
     // adapter shipping in Phases 2-5).
+    // 1.7.0: Iron's Spells 'n Spellbooks spell provider. Deliberately a separate
+    // section from npcs.irons_spellbooks (summon performers): disabling summon
+    // performers must not disable player spell auras, and vice versa.
+    public static final ForgeConfigSpec.EnumValue<com.crims.effectiveinstruments.spell.SpellProviderMode> IRONS_PROVIDER_MODE;
+    public static final ForgeConfigSpec.BooleanValue IRONS_REPLACE_BUILT_IN_DEFAULTS;
+    public static final ForgeConfigSpec.EnumValue<com.crims.effectiveinstruments.spell.SpellResourceMode> IRONS_RESOURCE_MODE;
+    public static final ForgeConfigSpec.BooleanValue IRONS_RESPECT_SHARED_SPELL_COOLDOWNS;
+    public static final ForgeConfigSpec.IntValue IRONS_STATIONARY_MIN_CAST_INTERVAL_TICKS;
+    public static final ForgeConfigSpec.IntValue IRONS_MOBILE_MIN_CAST_INTERVAL_TICKS;
+    public static final ForgeConfigSpec.IntValue IRONS_MIN_PERFORMANCE_WARMUP_TICKS;
+    public static final ForgeConfigSpec.DoubleValue IRONS_MOBILE_RADIUS_MULTIPLIER;
+    public static final ForgeConfigSpec.IntValue IRONS_MAX_ACTIVE_FIELD_FAMILIES_PER_PERFORMER;
+    public static final ForgeConfigSpec.IntValue IRONS_MAX_OWNED_SPELL_ENTITIES_PER_PERFORMER;
+    public static final ForgeConfigSpec.IntValue IRONS_MAX_SPELL_COMMITS_PER_LEVEL_TICK;
+    public static final ForgeConfigSpec.BooleanValue IRONS_ALLOW_MOB_TRANSFORMATIONS;
+    public static final ForgeConfigSpec.BooleanValue IRONS_DEBUG_SPELLS;
+
     public static final ForgeConfigSpec.BooleanValue NPCS_ENABLED;
     public static final ForgeConfigSpec.BooleanValue NPCS_ALLOW_PERFORMERS;
     public static final ForgeConfigSpec.BooleanValue NPCS_ALLOW_TARGETS;
@@ -85,6 +113,14 @@ public class EIServerConfig {
     public static final ForgeConfigSpec.BooleanValue NPCS_REQUIRE_OWNER_ONLINE;
     public static final ForgeConfigSpec.BooleanValue NPCS_RESPECT_SCOREBOARD_TEAMS;
     public static final ForgeConfigSpec.IntValue NPCS_MAX_TARGETS_PER_TICK_PER_PERFORMER;
+    // 1.7.0 NPC session / cue / companion / enemy-bard policy (handoff §5, §8B)
+    public static final ForgeConfigSpec.BooleanValue NPCS_CUE_ENABLED;
+    public static final ForgeConfigSpec.IntValue NPCS_CUE_PHRASE_NOTES;
+    public static final ForgeConfigSpec.IntValue NPCS_CUE_NOTE_INTERVAL_TICKS;
+    public static final ForgeConfigSpec.DoubleValue NPCS_CUE_VOLUME;
+    public static final ForgeConfigSpec.IntValue NPCS_PERFORMANCE_TICKS;
+    public static final ForgeConfigSpec.BooleanValue NPCS_COMPANION_CONTROLS;
+    public static final ForgeConfigSpec.BooleanValue NPCS_ENEMY_BARDS;
 
     // [npcs.recruits] — Phase 2.
     public static final ForgeConfigSpec.BooleanValue NPCS_RECRUITS_ENABLED;
@@ -121,7 +157,7 @@ public class EIServerConfig {
     public static final ForgeConfigSpec.BooleanValue NPCS_TOUHOU_LITTLE_MAID_ALLOW_PERFORMERS;
     public static final ForgeConfigSpec.BooleanValue NPCS_TOUHOU_LITTLE_MAID_ALLOW_OFFENSIVE_AURAS;
 
-    // [npcs.mca] — Phase 4 (Tier 2, target-only).
+    // [npcs.mca] — Tier 1 (full performer + spouse-as-owner targeting).
     public static final ForgeConfigSpec.BooleanValue NPCS_MCA_ENABLED;
     public static final ForgeConfigSpec.BooleanValue NPCS_MCA_RESPECT_RELATIONSHIPS;
 
@@ -164,6 +200,50 @@ public class EIServerConfig {
         DEBUG_MODE = builder
                 .comment("Emit per-tick diagnostics (active musician count, scanned entities, tick time). Noisy — keep off in production.")
                 .define("debugMode", false);
+        ALLOW_CONFIG_OVERRIDES = builder
+                .comment(
+                        "1.7.0 data model: aura presets, instrument mappings and durability ship as datapack data",
+                        "(data/<namespace>/effectiveinstruments/aura/{presets,instrument_map,mobile_instrument_map,durability}/).",
+                        "When true, files under config/effective_instruments/ (auras/*.json, instrument_auras.json,",
+                        "mobile_instrument_auras.json, instrument_durability.json) are layered on top of the datapacks:",
+                        "a preset with the same id, or a mapping/durability row for the same instrument, overrides the",
+                        "datapack value. Set false to use datapacks (plus operator mapping edits) only.")
+                .define("allowConfigOverrides", true);
+        ALLOW_OPERATOR_MAPPING_EDITS = builder
+                .comment(
+                        "Allow operators to edit instrument mappings in-game (/effectiveinstruments mapping ...).",
+                        "Edits are stored per world in <world>/effectiveinstruments/mapping_overrides.json and take",
+                        "precedence over datapacks and config overrides. Set false for locked modpacks: stored edits",
+                        "are then ignored (not deleted) and the edit commands refuse.")
+                .define("allowOperatorMappingEdits", true);
+        IMMEDIATE_APPLY_MIN_INTERVAL_TICKS = builder
+                .comment(
+                        "Minimum ticks between two per-note effect scans for the same performer. Every note still",
+                        "counts toward activation and wear; this only coalesces the area scan when notes arrive",
+                        "faster than this (chords, fast MIDI). The first qualifying note always applies at once.")
+                .defineInRange("immediateApplyMinIntervalTicks", 4, 1, 40);
+        PRACTICE_MODE_WEARS_INSTRUMENT = builder
+                .comment(
+                        "Whether playing with the aura set to Off (practice) still wears the instrument.",
+                        "True keeps ordinary play wear consistent with durability.enabled.")
+                .define("practiceModeWearsInstrument", true);
+        builder.pop();
+
+        builder.comment(
+                        "Duets (1.7.0): two nearby performers who are both actively playing get a shared visual",
+                        "accent and an optional local sound. Purely cosmetic — potion strength, target caps and",
+                        "durability are unchanged.")
+                .push("duets");
+        DUETS_ENABLED = builder.define("enabled", true);
+        DUETS_RANGE = builder
+                .comment("Maximum distance in blocks between two performers forming a duet.")
+                .defineInRange("range", 8, 2, 32);
+        DUETS_CUE_COOLDOWN_TICKS = builder
+                .comment("Minimum ticks between two cues for the same group.")
+                .defineInRange("cueCooldownTicks", 200, 40, 6000);
+        DUETS_SOUND = builder
+                .comment("Play a short local chime with the cue (clients can still mute it).")
+                .define("sound", true);
         builder.pop();
 
         builder.comment(
@@ -276,6 +356,15 @@ public class EIServerConfig {
                         "except pets' intent. Set to false to fall back to fine-grained per-category",
                         "control via the include* knobs.")
                 .define("includeAllNonPets", true);
+        OFFENSIVE_PRESET = builder
+                .comment(
+                        "1.7.0 offensive targeting preset.",
+                        "FROM_FLAGS:    (default) behave exactly as before — includeAllNonPets plus the include* knobs.",
+                        "BROAD:         every non-pet living entity: hostile and passive mobs (bats, snow golems and",
+                        "               neutral animals are passive), villagers, iron golems, and other players when",
+                        "               includeOtherPlayers is true. PvP and team friendly-fire rules still apply.",
+                        "HOSTILES_ONLY: hostile mobs only; players, pets, villagers, golems and passive mobs are spared.")
+                .defineEnum("preset", OffensivePreset.FROM_FLAGS);
         OFFENSIVE_ALLOW_SELF = builder
                 .comment("Deprecated since 1.4.1. Ignored at runtime; emits a deprecation warning on startup if non-default. Offensive auras never hit the musician.")
                 .define("allowSelf", false);
@@ -336,6 +425,73 @@ public class EIServerConfig {
                 .defineInRange("anvilCombineBonusPercent", 12, 0, 100);
         builder.pop();
 
+        // 1.7.0: Iron's Spells 'n Spellbooks spell provider.
+        builder.comment(
+                        "Iron's Spells 'n Spellbooks integration (1.7.0+). With a supported Iron's release",
+                        "(tested: 1.20.1-3.16.3) the shipped instrument auras cast genuine Iron's area spells",
+                        "(Healing Circle, Fortify, Cleanse, Frostwave, Heat Surge, Shockwave, Earthquake,",
+                        "Poison Splash) instead of refreshing potion effects. Inert without Iron's.",
+                        "Separate from npcs.irons_spellbooks (summon performers).",
+                        "The tuning values below are design starting points, not measured balance results.")
+                .push("ironsSpellbooks");
+        IRONS_PROVIDER_MODE = builder
+                .comment(
+                        "AUTO: use Iron's spells for eligible shipped auras when the provider is available, else the",
+                        "legacy effects. LEGACY: legacy effects only (spell-only custom presets are unavailable).",
+                        "IRON_SPELLS: require the provider; show eligible auras as unavailable instead of silently reverting.")
+                .defineEnum("providerMode", com.crims.effectiveinstruments.spell.SpellProviderMode.AUTO);
+        IRONS_REPLACE_BUILT_IN_DEFAULTS = builder
+                .comment(
+                        "Replace untouched shipped default auras with their catalog spell (in memory only; the files",
+                        "are never rewritten). Customized presets keep their own effects unless they opt in with",
+                        "\"provider\": \"irons_spells\".")
+                .define("replaceBuiltInDefaults", true);
+        IRONS_RESOURCE_MODE = builder
+                .comment(
+                        "INSTRUMENT: casts are paid by EI's normal instrument durability only.",
+                        "MANA_AND_INSTRUMENT: players additionally pay the spell's native mana cost once per cast.",
+                        "NPC performers are never mana-funded and never drain their owner's mana.")
+                .defineEnum("resourceMode", com.crims.effectiveinstruments.spell.SpellResourceMode.INSTRUMENT);
+        IRONS_RESPECT_SHARED_SPELL_COOLDOWNS = builder
+                .comment(
+                        "Player instrument casts check and set the same native spell cooldown normal Iron's casting uses.",
+                        "When false, EI keeps its own persistent per-spell cooldown ledger instead (never shorter than",
+                        "the native configured cooldown); the EI minimum interval below always applies.")
+                .define("respectSharedSpellCooldowns", true);
+        IRONS_STATIONARY_MIN_CAST_INTERVAL_TICKS = builder
+                .comment("Minimum ticks between two committed casts by one stationary performer (native cooldowns apply on top).")
+                .defineInRange("stationaryMinimumCastIntervalTicks", 100, 20, 72000);
+        IRONS_MOBILE_MIN_CAST_INTERVAL_TICKS = builder
+                .comment("Minimum ticks between two committed casts by one mobile (Immersive Melodies) performer.")
+                .defineInRange("mobileMinimumCastIntervalTicks", 160, 20, 72000);
+        IRONS_MIN_PERFORMANCE_WARMUP_TICKS = builder
+                .comment("Music must stay active this long before the first cast. The actual warmup is never shorter",
+                        "than the spell's native effective cast time.")
+                .defineInRange("minimumPerformanceWarmupTicks", 20, 0, 1200);
+        IRONS_MOBILE_RADIUS_MULTIPLIER = builder
+                .comment("Fraction of the native spell area a mobile performer may use (further bounded by",
+                        "mobileTier.defaultRadius). EI never enlarges a native spell area.")
+                .defineInRange("mobileRadiusMultiplier", 0.75, 0.1, 1.0);
+        IRONS_MAX_ACTIVE_FIELD_FAMILIES_PER_PERFORMER = builder
+                .comment("Persistent native fields (Healing Circle, Earthquake, Poison Splash/Cloud) one performer may own",
+                        "at once. Committing a new field ends the oldest family first.")
+                .defineInRange("maxActiveFieldFamiliesPerPerformer", 1, 1, 8);
+        IRONS_MAX_OWNED_SPELL_ENTITIES_PER_PERFORMER = builder
+                .comment("Cap on EI-owned native entities per performer, including visual helpers and child entities.")
+                .defineInRange("maxOwnedSpellEntitiesPerPerformer", 4, 1, 32);
+        IRONS_MAX_SPELL_COMMITS_PER_LEVEL_TICK = builder
+                .comment("Per-dimension budget of musical spell casts per tick. Over-budget casts are deferred fairly",
+                        "to following ticks, never skipped past their timing or burst later.")
+                .defineInRange("maxSpellCommitsPerLevelTick", 8, 1, 256);
+        IRONS_ALLOW_MOB_TRANSFORMATIONS = builder
+                .comment("Allow native mob transformations from EI casts (Shockwave charging creepers). Normal Iron's",
+                        "casting is never affected by this switch.")
+                .define("allowMobTransformations", false);
+        IRONS_DEBUG_SPELLS = builder
+                .comment("Bounded per-cast diagnostic logging for EI spell casts.")
+                .define("debugSpells", false);
+        builder.pop(); // ironsSpellbooks
+
         // 1.6.0: NPC performer framework. Master toggles + per-mod sub-blocks.
         builder.comment(
                         "NPC performer framework (1.6.0+). Lets supported NPC mods (Recruits,",
@@ -382,6 +538,35 @@ public class EIServerConfig {
         NPCS_MAX_TARGETS_PER_TICK_PER_PERFORMER = builder
                 .comment("Max aura targets any single NPC performer can affect per tick. Bounds armies-of-NPCs scenarios.")
                 .defineInRange("maxTargetsPerTickPerPerformer", 16, 1, 256);
+        NPCS_CUE_ENABLED = builder
+                .comment(
+                        "1.7.0: NPC performers whose backend has no note hook play a short phrase of note sounds",
+                        "(RECORDS sound category — the vanilla Jukebox/Note Blocks volume slider controls it).")
+                .define("cueEnabled", true);
+        NPCS_CUE_PHRASE_NOTES = builder
+                .comment("Notes in one NPC phrase.")
+                .defineInRange("cuePhraseNotes", 6, 1, 32);
+        NPCS_CUE_NOTE_INTERVAL_TICKS = builder
+                .comment("Ticks between two notes of an NPC phrase (musical cadence).")
+                .defineInRange("cueNoteIntervalTicks", 6, 2, 40);
+        NPCS_CUE_VOLUME = builder
+                .comment("Base volume of NPC phrase notes (attenuates with distance like any sound).")
+                .defineInRange("cueVolume", 0.6, 0.0, 2.0);
+        NPCS_PERFORMANCE_TICKS = builder
+                .comment("Length of one NPC performance before the performer rests for performerCooldownTicks.")
+                .defineInRange("performanceTicks", 200, 40, 6000);
+        NPCS_COMPANION_CONTROLS = builder
+                .comment(
+                        "1.7.0: owners can set a bard's mode (Automatic / Quiet / Play a phrase) and aura choice",
+                        "with /effectiveinstruments bard ... or by sneak-using an empty hand on the NPC.",
+                        "Ownerless performers can only be controlled by operators.")
+                .define("companionControls", true);
+        NPCS_ENEMY_BARDS = builder
+                .comment(
+                        "1.7.0: opt-in hostile musicians. Entity types in the effective_instruments:enemy_bard tag",
+                        "may perform (support their faction / hinder their enemies) using the same targeting,",
+                        "ownership, PvP and capacity rules. Off by default.")
+                .define("enemyBards", false);
 
         builder.comment("Recruits (talhanation/recruits) — Phase 2 of 1.6.0 NPC compat.").push("recruits");
         NPCS_RECRUITS_ENABLED = builder
@@ -449,7 +634,7 @@ public class EIServerConfig {
                 .define("allowOffensiveAuras", false);
         builder.pop(); // npcs.touhou_little_maid
 
-        builder.comment("Minecraft Comes Alive (Luke100000/minecraft-comes-alive) — Phase 4 (Tier 2 target-only).").push("mca");
+        builder.comment("Minecraft Comes Alive (Luke100000/minecraft-comes-alive) — Tier 1 performer + spouse-as-owner targeting.").push("mca");
         NPCS_MCA_ENABLED = builder.define("enabled", true);
         NPCS_MCA_RESPECT_RELATIONSHIPS = builder
                 .comment("Honor MCA marriage/relationship state — spouse is treated as the villager's owner for aura classification.")
@@ -482,6 +667,38 @@ public class EIServerConfig {
             return false;
         }
     }
+
+    /** True once Forge loaded the SERVER config for the running world. */
+    public static boolean isLoaded() {
+        return SPEC.isLoaded();
+    }
+
+    /** {@link #ALLOW_CONFIG_OVERRIDES} or the documented default (true) when not loaded. */
+    public static boolean allowConfigOverridesSafe() {
+        return safe(ALLOW_CONFIG_OVERRIDES, true);
+    }
+
+    /** {@link #DURABILITY_DEFAULT_MAX} or its spec default when the config is not loaded. */
+    public static int getDurabilityDefaultMaxSafe() {
+        return safe(DURABILITY_DEFAULT_MAX, 1200);
+    }
+
+    /** {@link #ENABLED} (the aura master switch) or true when not loaded. */
+    public static boolean aurasEnabledSafe() {
+        return safe(ENABLED, true);
+    }
+
+    /** Read a config value, or {@code fallback} when the SERVER spec is not loaded. */
+    public static <T> T safe(ForgeConfigSpec.ConfigValue<T> value, T fallback) {
+        try {
+            return value.get();
+        } catch (IllegalStateException notLoaded) {
+            return fallback;
+        }
+    }
+
+    /** 1.7.0 offensive targeting presets (see {@code offensiveTargeting.preset}). */
+    public enum OffensivePreset { FROM_FLAGS, BROAD, HOSTILES_ONLY }
 
     /**
      * One-shot startup pass that warns when any of the deprecated 1.4.x config

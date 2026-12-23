@@ -2,6 +2,23 @@
 
 **Play music. Empower allies. Or curse your enemies.** Effective Instruments adds a magical aura system to your favorite instrument mod, letting musicians grant potion effects to nearby players and tamed pets while they perform — or, if they pick the negative-polarity variant, inflict debuffs on nearby mobs. Every instrument has its own unique positive *and* offensive aura — pick up a Windsong Lyre and feel the breeze quicken your step (positive) or call down a howling gale that slows and weakens every foe in range (offensive).
 
+**New in 1.7.1 — Multi-Loader Parity & Latest Dependency Compatibility!** Now available with full parity on **Forge `1.20.1`**, **NeoForge `1.21.1`**, and **NeoForge `26.1.2`** (network protocol **6**). Updated for **Genshin Instruments `5.2` + Architectury** (while retaining `5.0` on `1.20.1` and `5.1` on `1.21.1`), **Even More Instruments `6.2`** (`keyboard_stand` normalization & wear-free bows/records/loopers), **Immersive Melodies `0.8.6`**, **Iron's Spells 'n Spellbooks `3.16.4`** (backward-compatible with `3.16.3`), and **MCA Reborn `7.7+`/`8.2.1`**.
+
+**From 1.7.0:** The datapack loader and GitHub NPC work are merged: datapack-driven auras that any pack can change, first-use fixes (your first aura choice and first note always work), Default / Off (practice) / any allowed aura per instrument, a keyboard-accessible selector with a status line, fair effect overlap between musicians, NPC bards that keep playing audibly, owner controls for companion bards, optional enemy bards and duets, and an in-game mapping editor for operators. Network protocol 6 — client and server must both run 1.7.0 / 1.7.1.
+
+**Also included (1.7.0+) — Iron's Spells 'n Spellbooks spells!**
+- **Your music casts real Iron's spells.** Install [Iron's Spells 'n Spellbooks](https://www.curseforge.com/minecraft/mc-mods/irons-spells-n-spellbooks) (tested: `1.20.1-3.16.4`, `1.21.1-3.16.4`, and `3.16.3`) and every built-in aura becomes a native spell, with Iron's own visuals and effects:
+  - **Support:** Healing Circle, Fortify, Cleanse.
+  - **Offense:** Frostwave, Heat Surge, Shockwave, Earthquake, Poison Splash.
+
+  All 42 instruments and 84 auras are mapped.
+- **Aimed by Effective Instruments.** Offensive spells never hit you, your pets, your allies or your teammates, nor other players while PvP is off. Entities in the `ignore` tag are neither buffed nor attacked. Lingering clouds and fields keep checking on every tick.
+- **Paced by the performance.** A short warmup, then one cast per interval, sharing the spell's cooldown with your spellbook. Note spam, chords, reopening the instrument, relogging or reloading can't speed it up.
+- **Nothing is rewritten.** Your edited presets, disabled auras, custom auras and mappings are kept as authored. Remove Iron's, or set `providerMode = "LEGACY"`, and the classic potion auras return.
+- **Custom spell auras.** Aura JSON schema 3 adds an `action` block, so a preset can cast any of the eight curated spells.
+- **Safe on other releases.** Other Iron's versions are detected before anything is changed, and Effective Instruments keeps its classic auras.
+- **Clear feedback.** Tooltips, a status line and `/effectiveinstruments spells` show which spell an aura casts, its cooldown and why it isn't firing.
+
 **New in 1.6.0 — Multi-mod NPC compatibility!**
 - **Hand an instrument to an NPC and they'll play it.** Nine NPC mods now ship as fully-supported aura performers: Recruits, Guard Villagers, Easy NPC (BOs), Doggy Talents Next, Iron's Spells summons, Ars Nouveau Starbuncle, Touhou Little Maid, MCA Reborn villagers, and Pehkui (library hook). Equip an NPC with an instrument and they swing their mainhand, emit aura-note particles, and apply the instrument's default aura — same mechanic as a player, fully autonomous.
 - **MCA Reborn full integration.** Your married MCA villager is classified as `OWN_PET` of the spouse for positive-aura targeting *and* can play instruments herself.
@@ -50,9 +67,9 @@ When [Immersive Melodies](https://www.curseforge.com/minecraft/mc-mods/immersive
 3. **Pause or switch instruments** — effects linger briefly then clear.
 4. **Pick the red-bordered icon** to swap to the mobile-tier offensive aura for the held instrument.
 
-Mobile auras are deliberately lighter than stationary ones (single effect, shorter range and duration) for balance. If both tiers would apply to the same player, the stationary tier takes precedence by default.
+Mobile auras are deliberately lighter than stationary ones (mostly a single Level-I effect, shorter range and duration) for balance. Every one of the 84 auras has its own effect combination. If both tiers would apply to the same player, the stationary tier takes precedence by default.
 
-> **Free-play support shipped in 1.4.3.** Opening the IM screen is enough to activate the aura — no autoplay required. (Durability is only charged during autoplay / actual note playback, not while browsing the melody list.)
+> **Free play** activates the aura from the notes you actually play (no autoplay required). Browsing the melody list does nothing and costs no durability.
 
 ---
 
@@ -85,23 +102,23 @@ Every instrument ships with its own unique, thematic aura:
 | **Trombone** | Bulwark Fanfare | Resistance I + Absorption II |
 | **Violin** | Heartstring Aria | Regeneration I + Absorption I |
 
-Note Block Instrument variants (basedrum, bass, bell, etc.) are also mapped to thematically matching auras — see `_README_INSTRUMENTS.txt` in your config folder for the full list.
+Note Block Instrument variants (basedrum, bass, bell, etc.) are also mapped to thematically matching auras — use `/effectiveinstruments mapping inspect stationary <instrument>` in game, or `/effectiveinstruments mapping export stationary` for the full list.
 
 ### Immersive Melodies (mobile passive tier)
 
-| IM Instrument | Passive Aura | Effect |
-|---|---|---|
-| **Flute** | Windstep | Speed I |
-| **Lute** | Traveler's Hum | Luck I |
-| **Piano** | Measured Tempo | Haste I |
-| **Vielle** | Hearthsong | Regeneration I |
-| **Didgeridoo** | Earthpulse | Jump Boost I |
-| **Bagpipe** | Steadfast Drone | Resistance I |
-| **Trumpet** | Brass Call | Strength I |
-| **Tiny Drum** | March Tap | Speed I |
-| **Triangle** | Clear Ping | Night Vision |
-| **Handpan** | Stillwater | Water Breathing |
-| **Ender Bass** | Shade Resonance | Fire Resistance |
+| IM Instrument | Passive Aura | Effect | Offensive Aura | Effect |
+|---|---|---|---|---|
+| **Flute** | Windstep | Speed I + Dolphin's Grace | Gale Shock | Slowness I |
+| **Lute** | Traveler's Hum | Luck I + Jump Boost I | Calamity's Chant | Poison I |
+| **Piano** | Measured Tempo | Haste I | Iron Hammer | Weakness I |
+| **Vielle** | Hearthsong | Regeneration I + Fire Resistance | Winter's Chill | Slowness I + Mining Fatigue I |
+| **Didgeridoo** | Earthpulse | Jump Boost I | Stone Ward | Mining Fatigue I |
+| **Bagpipe** | Steadfast Drone | Resistance I | Battle March | Weakness I + Nausea |
+| **Trumpet** | Brass Call | Strength I | War Cry | Weakness I + Glowing |
+| **Tiny Drum** | March Tap | Speed I + Haste I | War Drum | Slowness I + Glowing |
+| **Triangle** | Clear Ping | Night Vision | Echoing Chill | Blindness |
+| **Handpan** | Stillwater | Water Breathing | Abyssal Rattle | Nausea II |
+| **Ender Bass** | Shade Resonance | Fire Resistance | Soul Tremor | Wither I + Darkness |
 
 All auras can be freely customized, disabled, or deleted. Add your own by creating new JSON files.
 
@@ -109,13 +126,13 @@ All auras can be freely customized, disabled, or deleted. Add your own by creati
 
 ## Fully Data-Driven Aura System
 
-Every aura is defined by a simple JSON file in your config folder:
+Every aura is defined by a simple JSON file. The 84 shipped auras (31 stationary positive + 31 stationary offensive + 11 mobile positive + 11 mobile offensive), the instrument mappings and durability ship as datapack data inside the mod:
 
 ```
-config/effective_instruments/auras/
+data/<namespace>/effectiveinstruments/aura/presets/<id>.json
 ```
 
-On first launch, the mod generates 84 default aura JSON files (31 stationary positive + 31 stationary offensive + 11 mobile positive + 11 mobile offensive) and a `_README.txt` reference guide. From there, you have full control:
+Any datapack can replace or add them. For quick server-side tweaks you can also drop files into `config/effective_instruments/auras/` (an override layer, on by default; nothing is generated there). From there, you have full control:
 
 - **Edit** any default aura — change its effects, duration, radius, color, name, or description
 - **Disable** an aura by setting `"enabled": false` — it stays on disk but won't appear in-game
@@ -166,6 +183,20 @@ Each entry in the `effects` array takes:
 
 If `icon`/`iconSelected` are omitted, the button displays the first letter of the display name as a fallback — so custom auras don't require any texture work.
 
+**New in 1.7.0 (schema 3):** with Iron's Spells 'n Spellbooks installed, a preset can cast a native spell instead of applying effects:
+
+```json
+{
+  "schemaVersion": 3,
+  "displayName": "Sanctuary Song",
+  "description": "Create a healing circle around the musician.",
+  "polarity": "POSITIVE",
+  "action": { "type": "irons_spell", "spell": "irons_spellbooks:healing_circle", "spellLevel": 1 }
+}
+```
+
+A preset uses either `effects` or `action`, never both. The optional `"provider"` field (`"auto"`, `"legacy"`, `"irons_spells"`) overrides automatic spell replacement for that preset.
+
 ---
 
 ## Instrument-Aura Mapping
@@ -213,6 +244,7 @@ Use `/effectiveinstruments reload` to apply changes to either mapping without re
 | `/effectiveinstruments durability {get\|set <n>\|repair}` | OP (level 2) | Inspect or edit held instrument durability |
 | `/effectiveinstruments diagnose` | Everyone | Dump pipeline state (why isn't my aura firing?) |
 | `/effectiveinstruments reset-mappings` | OP (level 2) | Delete + regenerate the instrument-aura mapping from the canonical 1-to-1 table |
+| `/effectiveinstruments spells [list [page]]` | Everyone | Iron's spell provider state, and which spell (or classic effect set) every aura resolves to, with the reason |
 | `/effectiveinstruments help` | Everyone | Print config location and command summary |
 
 ---
@@ -293,7 +325,8 @@ Particle rendering is entirely client-side. If particles cause performance issue
 
 - **Genshin Instruments** (optional, since 1.5.0) — enables stationary screen-based instrument auras. All instrument screens are automatically detected via a reflection bridge that requires zero compile-time GI references.
 - **Even More Instruments** (optional, requires GI) — all EMI screens extend Genshin Instruments' instrument screen and are automatically supported, including all 16 Note Block Instrument variants.
-- **Immersive Melodies** (optional, since 1.3.0) — enables mobile passive tier. No IM classes imported, no reflection, no mixins. When IM is absent the compat layer is a zero-cost no-op.
+- **Immersive Melodies** (optional, tested `0.8.6` across `1.20.1`, `1.21.1`, `26.1.2`) — enables mobile passive tier via autoplay state (`melody` + `playing=true`) plus one optional server-side hook counting the free-play notes the server actually receives. When IM is absent the compat layer is a zero-cost no-op.
+- **Iron's Spells 'n Spellbooks** (optional, `1.20.1` & `1.21.1`) — replaces the built-in auras with native spells. Tested with `1.20.1-3.16.4` and `1.21.1-3.16.4` (and `3.16.3`), alongside Iron's Lib `2.4.0`, Curios, GeckoLib, and Player Animator. Install on both server and client; other releases fall back to classic auras cleanly.
 - **Other instrument mods** — use the `screenClassAllowlist` client config to add support for screens from mods that don't extend Genshin Instruments' instrument screen base class.
 
 > **Backend requirement:** Effective Instruments needs at least one supported backend (Genshin Instruments and/or Immersive Melodies) to provide gameplay functionality. Without either, the mod loads cleanly and logs a warning, but no auras fire.
@@ -304,12 +337,12 @@ Effects from other mods (potion effects, beacons, etc.) are never stripped or ov
 
 ## Requirements
 
-- **Minecraft** 1.20.1
-- **Forge** 47+
+- **Minecraft & Loader:** Forge `1.20.1` (`47.4.0+`, tested `47.4.29`), NeoForge `1.21.1` (`21.1.194+`, tested `21.1.268`), or NeoForge `26.1.2` (`26.1.2.22-beta+`, tested `26.1.2.130`)
 - *At least one of:*
-  - Genshin Instruments 5.0+ (stationary screen-based instruments)
-  - Immersive Melodies 0.6.0+ (mobile passive instruments)
-- *Optional:* Even More Instruments 6.0+ (requires Genshin Instruments)
+  - Genshin Instruments `5.0+` (`1.20.1` tested `5.0`, `5.2`; `1.21.1` tested `5.1`, `5.2` + Architectury API `9.2.14` / `13.0.12` for `5.2`)
+  - Immersive Melodies `0.6.0+` (tested `0.8.6` on all three targets)
+- *Optional:* Even More Instruments `6.0+` (`1.20.1` & `1.21.1`, tested `6.1.4`, `6.2`; requires Genshin Instruments)
+- *Optional:* Iron's Spells 'n Spellbooks `3.16.x` (`1.20.1` & `1.21.1`, tested `3.16.4` & `3.16.3`; turns the auras into native spells)
 
 ---
 
@@ -318,7 +351,7 @@ Effects from other mods (potion effects, beacons, etc.) are never stripped or ov
 1. Install the mod alongside at least one supported backend — Genshin Instruments (stationary), Immersive Melodies (mobile), or both.
 2. **Stationary tier (GI):** Open any instrument in-game. Its unique aura auto-selects and the corresponding button appears in the top-right corner. Start playing — nearby allies receive the buff.
 3. **Mobile tier (IM):** Hold an Immersive Melodies instrument and start a melody (or use free-play). A passive aura buff applies to you and nearby allies every pulse.
-4. To customize auras, edit the JSON files in `config/effective_instruments/auras/`.
+4. To customize auras, ship a datapack (`data/<namespace>/effectiveinstruments/aura/presets/<id>.json`) or drop override files into `config/effective_instruments/auras/` (`general.allowConfigOverrides`). Operators can change instrument mappings in-game with `/effectiveinstruments mapping`.
 5. To change instrument mappings, edit the mapping files in `config/effective_instruments/`.
 6. Use `/effectiveinstruments reload` to apply changes without restarting.
 7. Run `/effectiveinstruments diagnose` to confirm which backends the server detected.

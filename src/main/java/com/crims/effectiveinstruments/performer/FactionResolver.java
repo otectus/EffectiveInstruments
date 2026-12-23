@@ -31,6 +31,7 @@ public final class FactionResolver {
         List<FactionProvider> snapshot;
         synchronized (FactionResolver.class) { snapshot = List.copyOf(PROVIDERS); }
         for (FactionProvider p : snapshot) {
+            if (!NpcPolicy.providerEnabled(p)) continue; // 1.7.0: adapter toggles
             if (!p.appliesTo(a) && !p.appliesTo(b)) continue;
             FactionRelationship rel = p.relationship(a, b);
             if (rel != FactionRelationship.UNKNOWN) return rel;

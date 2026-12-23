@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  *       because {@code AuraApplicator.gatherTargets} emits in declared order.</li>
  *   <li>{@link EntityCategory#MUSICIAN} and {@link EntityCategory#OWN_PET}
  *       are the first two values — the polarity-hard-wired buckets.</li>
+ *   <li>1.7.0: {@link EntityCategory#IGNORED} is appended last, so the original
+ *       priority order is untouched.</li>
  * </ul>
  */
 class AuraBehaviorParityTest {
@@ -29,7 +31,10 @@ class AuraBehaviorParityTest {
     @Test
     void entityCategoryOrderUnchangedFrom_1_5_0() {
         EntityCategory[] values = EntityCategory.values();
-        assertEquals(8, values.length, "v1.6.0 must not add or remove EntityCategory values");
+        // 1.7.0 appended IGNORED (a genuine exclusion result); the eight original
+        // buckets must keep their 1.5.0 positions because priority follows declaration order.
+        assertEquals(9, values.length, "1.7.0 adds exactly one value (IGNORED) after the original eight");
+        assertEquals(EntityCategory.IGNORED,          values[8]);
         assertEquals(EntityCategory.MUSICIAN,         values[0]);
         assertEquals(EntityCategory.OWN_PET,          values[1]);
         assertEquals(EntityCategory.OTHER_PLAYER,     values[2]);

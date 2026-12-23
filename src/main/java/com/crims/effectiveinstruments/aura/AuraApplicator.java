@@ -11,11 +11,8 @@ import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.phys.AABB;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -85,21 +82,66 @@ public final class AuraApplicator {
             TargetingProfile profile,
             Map<Integer, Set<MobEffect>> affectedTargets
     ) {
-        int effectiveRadius = computeEffectiveRadius(performer, radius);
-        List<LivingEntity> targets = gatherTargets(performer, effectiveRadius, profile);
-        boolean offensive = aura.isOffensive();
-        for (LivingEntity target : targets) {
-            Set<MobEffect> applied = affectedTargets
-                    .computeIfAbsent(target.getId(), k -> new HashSet<>());
-            for (AuraPreset.EffectEntry entry : aura.effects()) {
-                if (applyEffectSafely(target, entry.effect(), entry.amplifier(), durationTicks, offensive)) {
-                    applied.add(entry.effect());
-                }
-            }
-        }
+        // Pre-1.7.0 signature: also mirrors accepted effects into the caller's map.
+        applyInternal(performer, aura, radius, durationTicks, profile, affectedTargets::computeIfAbsent);
     }
 
     /**
+     * 1.7.0: apply an aura and record every accepted effect in {@link EffectLedger}.
+     * Honors the aura master switch ({@code general.enabled}) and the offensive kill
+     * switch here, at the single point every tier, backend, API caller and NPC goes
+     * through. Effects a target refuses (immunity, a stronger or longer existing
+     * instance) are not recorded.
+     *
+     * @return number of targets that accepted at least one effect
+     */
+    public static int apply(IAuraPerformer performer, AuraPreset aura, int radius, int durationTicks,
+                            TargetingProfile profile) {
+        return applyInternal(performer, aura, radius, durationTicks, profile, null);
+    }
+
+    private static int applyInternal(IAuraPerformer performer, AuraPreset aura, int radius, int durationTicks,
+                             TargetingProfile profile,
+                             @Nullable java.util.function.BiFunction<Integer, java.util.function.Function<Integer, Set<MobEffect>>, Set<MobEffect>> mirror) {
+        if (!EIServerConfig.aurasEnabledSafe()) return 0;
+        if (aura.isOffensive() && !EIServerConfig.safe(EIServerConfig.OFFENSIVE_AURAS_ENABLED, Boolean.TRUE)) return 0;
+        if (aura.effects().isEmpty()) return 0;
+        int effectiveRadius = computeEffectiveRadius(performer, radius);
+        if (!performer.isPlayer()) {
+            // 1.7.0: npcs.maxTargetsPerTickPerPerformer bounds every NPC performer.
+            int npcCap = EIServerConfig.safe(EIServerConfig.NPCS_MAX_TARGETS_PER_TICK_PER_PERFORMER, 16);
+            if (npcCap < profile.maxTargetsPerTick()) {
+                profile = new TargetingProfile(profile.allowedCategories(), npcCap, profile.offensive());
+            }
+        }
+        List<LivingEntity> targets = gatherTargets(performer, effectiveRadius, profile);
+        boolean offensive = aura.isOffensive();
+        java.util.UUID performerId = performer.entity().getUUID();
+        com.crims.effectiveinstruments.config.OverwritePolicy policy =
+                EIServerConfig.safe(EIServerConfig.EFFECT_OVERWRITE_POLICY,
+                        com.crims.effectiveinstruments.config.OverwritePolicy.REFRESH_TIES);
+        int affected = 0;
+        for (LivingEntity target : targets) {
+            boolean any = false;
+            for (AuraPreset.EffectEntry entry : aura.effects()) {
+                MobEffectInstance existing = target.getEffect(entry.effect());
+                boolean allowed = existing == null
+                        || policy.shouldOverwrite(existing.getAmplifier(), entry.amplifier())
+                        || EffectLedger.holds(performerId, target, entry.effect());
+                if (EffectLedger.apply(performerId, target, entry.effect(), entry.amplifier(), durationTicks,
+                        !offensive, allowed)) {
+                    any = true;
+                    if (mirror != null) mirror.apply(target.getId(), k -> new HashSet<>()).add(entry.effect());
+                }
+            }
+            if (any) affected++;
+        }
+        return affected;
+    }
+
+    /**
+     * Pre-1.7.0 cleanup (kept for API compatibility). 1.7.0 internals release through
+     * {@link EffectLedger#release}, which also restores surviving contributions.
      * Strip effects matching {@code oldAura} from all tracked targets.
      * Only removes effects that look like ours: matching ambient polarity +
      * matching amplifier + remaining duration ≤ {@code maxExpectedDuration}.
@@ -145,82 +187,27 @@ public final class AuraApplicator {
     }
 
     /**
-     * Single-loop unified target gatherer. Walks every LivingEntity in the AABB
-     * once, classifies each via {@link EntityCategory#classify}, and includes it
-     * only if the profile's category set admits it. MUSICIAN and OWN_PET are
-     * hard-wired by polarity (positive includes, offensive excludes) regardless
-     * of the profile's category set — this is the contract the v1.4.1 design
-     * promises the user.
+     * Unified target gatherer. 1.7.0: delegates to {@link AuraTargetResolver}, the
+     * same resolver the native spell hooks use, so both paths share one set of
+     * rules — MUSICIAN/OWN_PET are polarity-enforced (positive includes, offensive
+     * excludes), ignored entities are excluded from both polarities, offensive
+     * auras respect scoreboard friendly-fire and server PvP, and every other
+     * category is profile-gated.
      *
-     * <p>Ordering: the targets list is built in category priority order
-     * (musician → own pets → other players → other players' pets → villagers →
-     * iron golems → passive → hostile) so a small cap still covers the
-     * intuitively-important targets first. Inside each category, order is
-     * whatever {@code level.getEntities} returns (effectively distance-ish).
+     * <p>Ordering: category priority (musician → own pets → other players → other
+     * players' pets → villagers → iron golems → passive → hostile), ties broken by
+     * distance and then UUID so a small cap covers the intuitively-important targets
+     * first and the same scene always yields the same set.
      */
     private static List<LivingEntity> gatherTargets(
             IAuraPerformer performer, int radius, TargetingProfile profile
     ) {
-        int cap = profile.maxTargetsPerTick();
-        if (cap <= 0) return List.of();
+        return AuraTargetResolver.gather(performer, radius, profile, cachedPetAllowlist);
+    }
 
-        LivingEntity sourceEntity = performer.entity();
-        if (!(sourceEntity.level() instanceof ServerLevel level)) return List.of();
-
-        AABB box = sourceEntity.getBoundingBox().inflate(radius);
-        double radiusSq = (double) radius * radius;
-
-        // Bucket by category first so we can emit in priority order.
-        EnumMap<EntityCategory, List<LivingEntity>> buckets = new EnumMap<>(EntityCategory.class);
-        for (EntityCategory c : EntityCategory.values()) {
-            buckets.put(c, new ArrayList<>());
-        }
-
-        // Source is always a candidate for MUSICIAN; ensure we don't skip it if
-        // it sits outside level.getEntities(source, box) (it typically does
-        // because the signature excludes the source entity).
-        buckets.get(EntityCategory.MUSICIAN).add(sourceEntity);
-
-        for (Entity entity : level.getEntities(sourceEntity, box)) {
-            if (!(entity instanceof LivingEntity living)) continue;
-            if (sourceEntity.distanceToSqr(entity) > radiusSq) continue;
-
-            EntityCategory cat = EntityCategory.classify(performer, entity, cachedPetAllowlist);
-            buckets.get(cat).add(living);
-        }
-
-        List<LivingEntity> out = new ArrayList<>();
-
-        // MUSICIAN and OWN_PET: polarity-enforced, never config-gated.
-        if (!profile.offensive()) {
-            for (LivingEntity e : buckets.get(EntityCategory.MUSICIAN)) {
-                out.add(e);
-                if (out.size() >= cap) return out;
-            }
-            for (LivingEntity e : buckets.get(EntityCategory.OWN_PET)) {
-                out.add(e);
-                if (out.size() >= cap) return out;
-            }
-        }
-        // Offensive path silently drops MUSICIAN + OWN_PET buckets.
-
-        EntityCategory[] configGated = {
-                EntityCategory.OTHER_PLAYER,
-                EntityCategory.OTHER_PLAYER_PET,
-                EntityCategory.VILLAGER,
-                EntityCategory.IRON_GOLEM,
-                EntityCategory.PASSIVE_MOB,
-                EntityCategory.HOSTILE_MOB,
-        };
-        Set<EntityCategory> allowed = profile.allowedCategories();
-        for (EntityCategory cat : configGated) {
-            if (!allowed.contains(cat)) continue;
-            for (LivingEntity e : buckets.get(cat)) {
-                out.add(e);
-                if (out.size() >= cap) return out;
-            }
-        }
-        return out;
+    /** Cached pet-type allowlist (config-driven) for callers outside this class. */
+    public static Set<ResourceLocation> petAllowlist() {
+        return cachedPetAllowlist;
     }
 
     /**
@@ -267,6 +254,11 @@ public final class AuraApplicator {
      * (Pehkui scale, future hooks). Player path is byte-identical to 1.5.0.
      * Result is clamped to [1, 64] — matching the existing radius parse range.
      */
+    /** 1.7.0: the radius an aura really covers for this performer (also used for its particles). */
+    public static int effectiveRadius(IAuraPerformer performer, int baseRadius) {
+        return computeEffectiveRadius(performer, baseRadius);
+    }
+
     private static int computeEffectiveRadius(IAuraPerformer performer, int baseRadius) {
         if (performer.isPlayer()) return baseRadius;
         double mult;
@@ -276,6 +268,7 @@ public final class AuraApplicator {
             mult = 0.75; // SERVER config not loaded — use spec default
         }
         mult *= com.crims.effectiveinstruments.performer.PerformerRadiusModifier.Registry.applyAll(performer);
+        if (!Double.isFinite(mult) || mult <= 0) mult = 1.0;
         int scaled = (int) Math.round(baseRadius * mult);
         return Math.max(1, Math.min(64, scaled));
     }

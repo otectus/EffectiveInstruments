@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Troubadour's Dirge",
+  "description": "A mournful strum blinds and weakens nearby foes",
+  "color": "4A2A4A",
+  "enabled": true,
+  "durationTicks": 100,
+  "radius": -1,
+  "sortOrder": 323,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:blindness",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:weakness",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_troubadour_dirge.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_troubadour_dirge_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:bc40ed2fd85d7d17962e7269"
+  }
+}

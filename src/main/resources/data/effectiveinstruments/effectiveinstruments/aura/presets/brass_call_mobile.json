@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Brass Call",
+  "description": "A brassy call that emboldens nearby allies to strike harder",
+  "color": "FF6644",
+  "enabled": true,
+  "durationTicks": 40,
+  "radius": -1,
+  "sortOrder": 206,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:strength",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_brass_call_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_brass_call_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:ca3c0241f8f1b58c612fc501"
+  }
+}

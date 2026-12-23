@@ -7,6 +7,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonSyntaxException;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
@@ -19,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -42,7 +45,11 @@ import java.util.Map;
 public final class EntityClassificationLoader {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final Map<EntityType<?>, ClassificationOverride> ENTRIES = new HashMap<>();
+    /** 1.7.0: replaced wholesale on load (never mutated in place). */
+    private static volatile Map<EntityType<?>, ClassificationOverride> ENTRIES = Map.of();
+    /** Rows that declare the reserved {@code delegateTo} hand-off (diagnosed, not executed). */
+    private static volatile List<String> DELEGATING = List.of();
+    private static volatile List<String> PROBLEMS = List.of();
 
     private static Path getFile() {
         return FMLPaths.CONFIGDIR.get().resolve("effective_instruments/entity_classification.json");
@@ -54,32 +61,63 @@ public final class EntityClassificationLoader {
      * {@code refreshConfigDerived} on every {@code /effectiveinstruments reload}.
      */
     public static void load() {
-        ENTRIES.clear();
         ensureDefault();
+        Map<EntityType<?>, ClassificationOverride> next = new HashMap<>();
+        List<String> delegating = new ArrayList<>();
+        List<String> problems = new ArrayList<>();
         Path file = getFile();
-        if (!Files.exists(file)) return;
-
-        try {
-            String content = Files.readString(file, StandardCharsets.UTF_8);
-            JsonElement root = GSON.fromJson(content, JsonElement.class);
-            if (root == null || !root.isJsonObject()) return;
-            JsonObject obj = root.getAsJsonObject();
-            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-                String key = entry.getKey();
-                if (key.startsWith("_")) continue; // comments / examples
-                if (!entry.getValue().isJsonObject()) continue;
-                parseRow(key, entry.getValue().getAsJsonObject()).ifPresent(pair -> ENTRIES.put(pair.type(), pair.override()));
+        if (Files.exists(file)) {
+            try {
+                String content = Files.readString(file, StandardCharsets.UTF_8);
+                JsonElement root = GSON.fromJson(content, JsonElement.class);
+                if (root != null && root.isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject().entrySet()) {
+                        String key = entry.getKey();
+                        if (key.startsWith("_")) continue; // comments / examples
+                        // 1.7.0: every row is isolated — a malformed row is reported and
+                        // skipped without discarding the rows around it.
+                        try {
+                            if (!entry.getValue().isJsonObject()) {
+                                problems.add("entity_classification.json: '" + key + "' must be an object — row skipped");
+                                continue;
+                            }
+                            parseRow(key, entry.getValue().getAsJsonObject(), problems).ifPresent(pair -> {
+                                next.put(pair.type(), pair.override());
+                                if (pair.override().delegateTo() != null) delegating.add(key + " → " + pair.override().delegateTo());
+                            });
+                        } catch (RuntimeException rowError) {
+                            problems.add("entity_classification.json: '" + key + "' " + rowError.getMessage() + " — row skipped");
+                        }
+                    }
+                } else {
+                    problems.add("entity_classification.json: not a JSON object — no overrides loaded");
+                }
+            } catch (IOException | JsonParseException e) {
+                problems.add("entity_classification.json: unreadable (" + e.getMessage() + ") — no overrides loaded");
             }
-            EffectiveInstrumentsMod.LOGGER.info(
-                    "EI entity_classification.json loaded: {} entries", ENTRIES.size());
-        } catch (IOException | JsonSyntaxException e) {
-            EffectiveInstrumentsMod.LOGGER.error(
-                    "Failed to load entity_classification.json — using empty overrides: {}",
-                    e.getMessage());
         }
+        ENTRIES = Map.copyOf(next);
+        DELEGATING = List.copyOf(delegating);
+        PROBLEMS = List.copyOf(problems);
+        for (String p : problems) EffectiveInstrumentsMod.LOGGER.warn(p);
+        if (!delegating.isEmpty()) {
+            EffectiveInstrumentsMod.LOGGER.warn(
+                    "entity_classification.json: 'delegateTo' is a reserved capability and is not executed in this "
+                            + "version; these rows use their 'category' (if any): {}", delegating);
+        }
+        EffectiveInstrumentsMod.LOGGER.info("EI entity_classification.json loaded: {} entries", next.size());
     }
 
-    /** Returns the override for {@code type}, or {@link ClassificationOverride#EMPTY}. */
+    /** Rows declaring the reserved {@code delegateTo} hand-off (diagnostics). */
+    public static List<String> delegatingRows() {
+        return DELEGATING;
+    }
+
+    /** Row problems from the last load (diagnostics). */
+    public static List<String> problems() {
+        return PROBLEMS;
+    }
+
     public static ClassificationOverride lookup(EntityType<?> type) {
         return ENTRIES.getOrDefault(type, ClassificationOverride.EMPTY);
     }
@@ -173,11 +211,10 @@ public final class EntityClassificationLoader {
         root.add(key, entry);
     }
 
-    private static java.util.Optional<TypedEntry> parseRow(String key, JsonObject row) {
+    private static java.util.Optional<TypedEntry> parseRow(String key, JsonObject row, List<String> problems) {
         ResourceLocation typeId = ResourceLocation.tryParse(key);
         if (typeId == null) {
-            EffectiveInstrumentsMod.LOGGER.warn(
-                    "entity_classification.json: invalid entity id '{}' — skipping", key);
+            problems.add("entity_classification.json: invalid entity id '" + key + "' — row skipped");
             return java.util.Optional.empty();
         }
         EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(typeId);
@@ -187,16 +224,25 @@ public final class EntityClassificationLoader {
         }
         EntityCategory cat = null;
         if (row.has("category")) {
-            try {
-                cat = EntityCategory.valueOf(row.get("category").getAsString());
-            } catch (IllegalArgumentException ex) {
-                EffectiveInstrumentsMod.LOGGER.warn(
-                        "entity_classification.json: invalid category '{}' for {} — skipping field",
-                        row.get("category").getAsString(), key);
+            if (!row.get("category").isJsonPrimitive()) {
+                problems.add("entity_classification.json: '" + key + "' category must be a string — field ignored");
+            } else {
+                String raw = row.get("category").getAsString();
+                try {
+                    cat = EntityCategory.valueOf(raw);
+                    if (cat == EntityCategory.MUSICIAN) {
+                        problems.add("entity_classification.json: '" + key + "' cannot be MUSICIAN — field ignored");
+                        cat = null;
+                    }
+                } catch (IllegalArgumentException ex) {
+                    problems.add("entity_classification.json: '" + key + "' has unknown category '" + raw + "' — field ignored");
+                }
             }
         }
-        boolean requireTamed = row.has("requireTamed") && row.get("requireTamed").getAsBoolean();
-        String delegateTo = row.has("delegateTo") ? row.get("delegateTo").getAsString() : null;
+        boolean requireTamed = row.has("requireTamed") && row.get("requireTamed").isJsonPrimitive()
+                && row.get("requireTamed").getAsBoolean();
+        String delegateTo = row.has("delegateTo") && row.get("delegateTo").isJsonPrimitive()
+                ? row.get("delegateTo").getAsString() : null;
         if (cat == null && delegateTo == null) return java.util.Optional.empty();
         return java.util.Optional.of(new TypedEntry(type, new ClassificationOverride(cat, requireTamed, delegateTo)));
     }

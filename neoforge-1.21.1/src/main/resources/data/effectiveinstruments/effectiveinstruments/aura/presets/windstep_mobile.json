@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Windstep",
+  "description": "A brisk breeze quickens nearby allies on land and in water",
+  "color": "7FDBCA",
+  "enabled": true,
+  "durationTicks": 60,
+  "radius": -1,
+  "sortOrder": 200,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:speed",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:dolphins_grace",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_windstep_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_windstep_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:ae3299f6efc7c9da52d065e6"
+  }
+}

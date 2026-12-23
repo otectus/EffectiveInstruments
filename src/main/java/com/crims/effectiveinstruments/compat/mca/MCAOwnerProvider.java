@@ -16,10 +16,13 @@ import java.util.UUID;
 public final class MCAOwnerProvider implements OwnerProvider {
 
     @Override public boolean appliesTo(LivingEntity e) {
-        return MCAReflection.isMcaVillager(e);
+        return MCAReflection.isMcaVillager(e) && !MCAReflection.isHostileMcaVillager(e);
     }
 
     @Override public Optional<UUID> ownerOf(LivingEntity e) {
+        if (!com.crims.effectiveinstruments.performer.NpcPolicy.adapterEnabled(MCACompat.MODID)) return Optional.empty();
+        // 1.7.0: npcs.mca.respectRelationships = false disables spouse-as-owner.
+        if (!com.crims.effectiveinstruments.performer.NpcPolicy.mcaRespectRelationships()) return Optional.empty();
         return MCAReflection.spouseUuid(e);
     }
 }

@@ -57,6 +57,12 @@ public final class SummonPerformer implements IAuraPerformer {
         return ItemStack.EMPTY;
     }
 
+    @Override public InteractionHand instrumentHand() {
+        ItemStack main = summon.getItemInHand(InteractionHand.MAIN_HAND);
+        return !isPlayableInstrument(main) && isPlayableInstrument(summon.getItemInHand(InteractionHand.OFF_HAND))
+                ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+    }
+
     @Override public Optional<ResourceLocation> selectedAuraId() {
         AuraManager.PlayerAuraState state = AuraManager.getState(summon.getUUID());
         if (state == null) return Optional.empty();
@@ -82,21 +88,40 @@ public final class SummonPerformer implements IAuraPerformer {
     }
 
     /**
-     * Iron's Spells summons carry a {@code summon_timer} or similar MobEffect.
-     * We probe via the global effect registry for any effect on the summon
-     * named like the summon-timer effect and check remaining duration.
-     * Conservative: only veto when a clearly-summon-timer effect has &lt;60 ticks
-     * remaining; if no effect found, allow play (treated as "no timer set").
+     * Legacy (1.20.1-3.4.x) Iron's tracked summon lifetime with a
+     * {@code irons_spellbooks:summon_timer} MobEffect; when that effect exists we keep
+     * the "don't start a performance that won't finish" guard using
+     * {@code npcs.irons_spellbooks.minSummonTimerRemaining}.
+     *
+     * <p>1.7.0: modern Iron's (3.16.x) tracks expiry privately inside
+     * {@code SummonManager} and registers no such effect, and there is no supported
+     * accessor — so the remaining lifetime is reported as unknown
+     * ({@link #lifetimeKnown()}) rather than guessed, and the guard relies on
+     * liveness instead: the moment the summon is removed its spell session ends and
+     * its EI-owned fields are discarded (scheduler + field registry).
      */
     private boolean timerBelowSafetyMargin() {
-        // The effect registry name is mod-version-stable: "irons_spellbooks:summon_timer".
-        ResourceLocation effectId = new ResourceLocation("irons_spellbooks", "summon_timer");
-        net.minecraft.world.effect.MobEffect effect =
-                ForgeRegistries.MOB_EFFECTS.getValue(effectId);
+        net.minecraft.world.effect.MobEffect effect = summonTimerEffect();
         if (effect == null) return false;
         net.minecraft.world.effect.MobEffectInstance inst = summon.getEffect(effect);
         if (inst == null) return false;
-        return inst.getDuration() < 60;
+        int margin;
+        try {
+            margin = EIServerConfig.NPCS_IRONS_SPELLBOOKS_MIN_TIMER_REMAINING.get();
+        } catch (IllegalStateException e) {
+            margin = 60;
+        }
+        return inst.getDuration() < margin;
+    }
+
+    /** True only on Iron's releases that expose summon lifetime through the legacy timer effect. */
+    public static boolean lifetimeKnown() {
+        return summonTimerEffect() != null;
+    }
+
+    @javax.annotation.Nullable
+    private static net.minecraft.world.effect.MobEffect summonTimerEffect() {
+        return ForgeRegistries.MOB_EFFECTS.getValue(new ResourceLocation("irons_spellbooks", "summon_timer"));
     }
 
     private boolean isPlayableInstrument(ItemStack stack) {
@@ -104,7 +129,6 @@ public final class SummonPerformer implements IAuraPerformer {
         ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
         if (id == null) return false;
         if (tier == PerformerTier.MOBILE) return MobileInstrumentAuraMapping.hasMapping(id);
-        String ns = id.getNamespace();
-        return "genshinstrument".equals(ns) || "evenmoreinstruments".equals(ns);
+        return com.crims.effectiveinstruments.performer.InstrumentEligibility.isStationaryInstrument(stack, id);
     }
 }

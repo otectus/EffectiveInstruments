@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Stillwater",
+  "description": "A tranquil resonance that lets nearby allies breathe underwater",
+  "color": "44AACC",
+  "enabled": true,
+  "durationTicks": 100,
+  "radius": -1,
+  "sortOrder": 209,
+  "tiers": [
+    "mobile"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:water_breathing",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_stillwater_mobile.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_stillwater_mobile_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:08097c2d20fd3a3a53b97546"
+  }
+}

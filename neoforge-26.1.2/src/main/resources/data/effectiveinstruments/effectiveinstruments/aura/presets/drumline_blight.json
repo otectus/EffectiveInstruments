@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Drumline Blight",
+  "description": "A chaotic cadence lifts and staggers nearby foes",
+  "color": "5A2A4A",
+  "enabled": true,
+  "durationTicks": 80,
+  "radius": -1,
+  "sortOrder": 318,
+  "polarity": "negative",
+  "tiers": [
+    "stationary"
+  ],
+  "showInSelector": true,
+  "effects": [
+    {
+      "effect": "minecraft:levitation",
+      "amplifier": 1
+    },
+    {
+      "effect": "minecraft:slowness",
+      "amplifier": 1
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_drumline_blight.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_drumline_blight_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:00b3c047f9c1dc6a255c8afd"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Zephyr's Blessing",
+  "description": "A gentle breeze quickens the step of nearby allies",
+  "color": "7FDBCA",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 0,
+  "effects": [
+    {
+      "effect": "minecraft:speed",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_zephyrs_blessing.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_zephyrs_blessing_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:8f0c013e7f2ad71dd458af83"
+  }
+}

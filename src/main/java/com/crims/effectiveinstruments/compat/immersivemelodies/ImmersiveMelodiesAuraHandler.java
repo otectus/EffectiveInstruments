@@ -1,22 +1,40 @@
 package com.crims.effectiveinstruments.compat.immersivemelodies;
 
+import com.crims.effectiveinstruments.EffectiveInstrumentsMod;
 import com.crims.effectiveinstruments.aura.AuraApplicator;
 import com.crims.effectiveinstruments.aura.AuraManager;
 import com.crims.effectiveinstruments.aura.AuraPreset;
+import com.crims.effectiveinstruments.aura.AuraRegistry;
+import com.crims.effectiveinstruments.aura.AuraSelections;
+import com.crims.effectiveinstruments.aura.BuffTier;
+import com.crims.effectiveinstruments.aura.EffectLedger;
 import com.crims.effectiveinstruments.aura.MobileInstrumentAuraMapping;
+import com.crims.effectiveinstruments.aura.SelectionMode;
+import com.crims.effectiveinstruments.aura.SelectionRules;
 import com.crims.effectiveinstruments.aura.TargetingProfile;
 import com.crims.effectiveinstruments.aura.TargetingProfiles;
+import com.crims.effectiveinstruments.compat.TemporaryPropFilter;
 import com.crims.effectiveinstruments.config.EIServerConfig;
 import com.crims.effectiveinstruments.durability.InstrumentDurability;
+import com.crims.effectiveinstruments.network.EIPacketHandler;
+import com.crims.effectiveinstruments.network.packet.SyncAuraSelectionS2CPacket;
 import com.crims.effectiveinstruments.performer.IAuraPerformer;
 import com.crims.effectiveinstruments.performer.PerformerRegistry;
 import com.crims.effectiveinstruments.performer.PerformerTier;
 import com.crims.effectiveinstruments.performer.PlayerPerformer;
+import com.crims.effectiveinstruments.spell.PerformanceSpellScheduler;
+import com.crims.effectiveinstruments.spell.StopReason;
+import com.crims.effectiveinstruments.util.GameClock;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
 import java.util.HashMap;
@@ -24,160 +42,88 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Mobile tier tick loop. Runs after {@link AuraManager#onServerTick} so the
- * suppression check can read fresh stationary state.
+ * Mobile tier (Immersive Melodies) pulse loop for players and NPC performers.
  *
- * <p>All access is on the main server thread, same as {@link AuraManager}.
- *
- * <p>Activation paths (1.4.3+):
+ * <p>Activation (1.7.0, handoff §2.3, §3):
  * <ul>
- *   <li><b>NBT-driven</b> — IM autoplay or selected-melody playback flips
- *       {@code playing=true} on the held stack;
- *       {@link ImmersiveMelodiesCompat#findActivePlayingStack} surfaces it.</li>
- *   <li><b>Screen-open</b> — any IM screen open (including free-play
- *       keyboard / MIDI) records {@code screenOpenInstrumentId} on the
- *       per-player state via {@link #onScreenOpened}, and the tick loop
- *       applies the aura even without {@code playing=true}.</li>
+ *   <li><b>Autoplay</b> — IM's {@code playing=true} flag on a held instrument
+ *       (main hand first, then off hand). Charged per pulse.</li>
+ *   <li><b>Free play</b> — server-observed free-play notes
+ *       ({@code NoteBroadcastRequest}) while the instrument whose IM screen is open
+ *       is held. Charged per verified pulse. A quiet screen (browsing melodies) does
+ *       nothing.</li>
+ *   <li><b>Compatibility mode</b> — only when the free-play hook is unavailable for
+ *       the installed IM version: an open screen with the instrument held activates
+ *       legacy auras without wear (documented); spell auras never run this way.</li>
  * </ul>
+ * One aura source per musician: autoplay wins over free play, and the stationary
+ * tier suppresses the mobile tier while it is active (configurable).
  *
- * <p>Free-play used to be a "known limitation" in 1.3.0. The screen-open
- * path closed that gap; durability is still only charged on the held-and-
- * playing path because browsing a melody list shouldn't wear the instrument.
+ * <p>Lifecycle: an IM screen open is throttled (5 ticks); a close is applied at
+ * once and idempotently for the matching instrument, and the aura then lingers for
+ * {@code mobileTier.lingerTicks} before its effects are released. Runtime state is
+ * server-scoped, remembers the dimension it applied effects in, and is retired on
+ * logout, death, dimension change, NPC removal and server stop. Discovery of
+ * autoplay without an open screen runs per dimension. All timing uses
+ * {@link GameClock}. Server thread only.
  */
 public final class ImmersiveMelodiesAuraHandler {
 
-    private static final Map<UUID, MobileAuraState> STATES = new HashMap<>();
-
-    /**
-     * Per-player throttle for mobile {@code InstrumentOpenC2SPacket} traffic.
-     * Mirrors the stationary 5-tick cooldown on
-     * {@code AuraManager.PlayerAuraState.lastOpenPacketTick}. Cleared on
-     * {@link #onPlayerLogout} so dropped players don't pin entries forever.
-     * Without this, a flood of open/close packets would thrash the
-     * screen-open activation gate (and on a public multiplayer server,
-     * the corresponding active-musician membership churn).
-     */
-    private static final Map<UUID, Long> LAST_OPEN_PACKET_TICK = new java.util.concurrent.ConcurrentHashMap<>();
-
-    /**
-     * Returns true and records the tick when the packet should be honored.
-     * Returns false (no state change) when the packet falls inside the 5-tick
-     * cooldown window from the previous accepted packet for this player.
-     */
-    public static boolean acceptOpenPacket(UUID playerId, long gameTime) {
-        Long last = LAST_OPEN_PACKET_TICK.get(playerId);
-        if (last != null && gameTime - last < 5) return false;
-        LAST_OPEN_PACKET_TICK.put(playerId, gameTime);
-        return true;
-    }
-
-    /** Per-player mobile aura state. Lives only here — no public surface. */
-    static final class MobileAuraState {
-        @Nullable
-        AuraPreset activeAura;
-        @Nullable
-        ResourceLocation instrumentId;
-        long lastActiveTick = Long.MIN_VALUE;
-        /**
-         * 1.4.9 (RECS §2.7): last server tick on which {@link #affectedTargets}
-         * was pruned of dead-entity ids. The prune is amortized to once per
-         * minute (1200 ticks) — without it the map grows unbounded with dead
-         * mob ids in long sessions where the player keeps the same aura.
-         */
-        long lastPruneTick = Long.MIN_VALUE;
-        final Map<Integer, Set<MobEffect>> affectedTargets = new HashMap<>();
-        /**
-         * Instrument ID whose IM screen is currently open on this player's client.
-         * Set by {@link #onScreenOpened} / cleared by {@link #onScreenClosed} —
-         * lets the tick loop apply the mobile aura even when IM's
-         * {@code playing=true} NBT flag isn't set (free-play mode). Null means
-         * no IM screen is open for this player.
-         */
-        @Nullable
-        ResourceLocation screenOpenInstrumentId;
-    }
-
-    /**
-     * 1.4.9 (RECS §2.6): players currently considered "actively using a mobile
-     * instrument". Source of truth for the per-tick scan loop — without this,
-     * {@link #onServerTick} would walk every player on the server every pulse
-     * even when nobody's playing an IM instrument. Membership is granted by
-     * {@link #onScreenOpened} (free-play path) and by the per-pulse discovery
-     * scan when an NBT-marked playing stack is found in either hand. Removed
-     * from the set on {@link #onScreenClosed} (when no held playing stack is
-     * found), {@link #onPlayerLogout}, and after {@code MOBILE_LINGER_TICKS}
-     * of idle.
-     */
-    private static final Set<UUID> ACTIVE_MOBILE_MUSICIANS = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    /**
-     * 1.6.0 (per plan §0 / spec §15 open-question resolution): Tier-1 NPC
-     * adapters operating in {@link PerformerTier#MOBILE} register their host
-     * entity UUID here when their goal/behavior enters PLAYING_*. The tick
-     * loop walks this set in parallel with {@link #ACTIVE_MOBILE_MUSICIANS}.
-     *
-     * <p>NPC mobile activation flows entirely through the adapter — IM's
-     * {@code playing=true} NBT flag is never written, so IM's own sound
-     * pipeline never sees NPC performers. The adapter's goal handles the
-     * note-cue (swing + SoundEvent) directly.
-     */
-    private static final Set<UUID> ACTIVE_MOBILE_NPCS = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    /** Adapter API: register/unregister an NPC for the mobile pulse loop. */
-    public static void registerActiveMobileNpc(UUID entityId) {
-        ACTIVE_MOBILE_NPCS.add(entityId);
-    }
-    public static void unregisterActiveMobileNpc(UUID entityId) {
-        ACTIVE_MOBILE_NPCS.remove(entityId);
-        STATES.remove(entityId);
-    }
-
-    /**
-     * 1.4.9 (RECS §2.6): how often to do a full discovery scan for players
-     * with NBT-marked playing stacks who aren't in {@link #ACTIVE_MOBILE_MUSICIANS}
-     * yet (e.g. they triggered IM autoplay without ever opening an IM screen
-     * this session). Cheap — runs at the same cadence as the pulse interval
-     * but only every Nth pulse.
-     */
+    /** Upper bound of a mobile preset's own radius (matches the published build). */
+    static final int MOBILE_RADIUS_CAP = 32;
     private static final int DISCOVERY_PULSE_INTERVAL = 4;
-    private static long lastDiscoveryGameTime = Long.MIN_VALUE;
 
-    // --- Tick entry point (wired from InstrumentStateHandler) ---
+    private static final Map<UUID, MobileAuraState> STATES = new HashMap<>();
+    private static final Map<UUID, Long> LAST_OPEN_PACKET_TICK = new HashMap<>();
+    private static final Set<UUID> ACTIVE_MOBILE_MUSICIANS = ConcurrentHashMap.newKeySet();
+    /** NPC performer → dimension it registered in. */
+    private static final Map<UUID, ResourceKey<Level>> ACTIVE_MOBILE_NPCS = new ConcurrentHashMap<>();
+    private static final Map<ResourceKey<Level>, Long> LAST_DISCOVERY = new HashMap<>();
+
+    /** Per-performer mobile state. */
+    static final class MobileAuraState {
+        @Nullable String activeAuraId;
+        @Nullable ResourceLocation instrumentId;
+        @Nullable ResourceKey<Level> appliedIn;
+        long lastActiveTick = GameClock.NEVER;
+        @Nullable ResourceLocation screenOpenInstrumentId;
+        long lastVerifiedNoteTick = GameClock.NEVER;
+        int verifiedNotesSincePulse = 0;
+        int lastTargetCount = 0;
+        boolean suppressed = false;
+        @Nullable String lastSentAuraId;
+        @Nullable ResourceLocation lastSentInstrument;
+        long lastSelectionTick = GameClock.NEVER;
+    }
+
+    // --- Tick ---------------------------------------------------------------------
 
     public static void onServerTick(ServerLevel level) {
         if (!ImmersiveMelodiesCompat.isAvailable()) return;
-        if (!EIServerConfig.MOBILE_TIER_ENABLED.get()) return;
+        if (!EIServerConfig.safe(EIServerConfig.MOBILE_TIER_ENABLED, Boolean.TRUE)) return;
+        if (!EIServerConfig.aurasEnabledSafe()) return;
 
         long gameTime = level.getGameTime();
-        int pulse = EIServerConfig.MOBILE_PULSE_INTERVAL_TICKS.get();
+        int pulse = EIServerConfig.safe(EIServerConfig.MOBILE_PULSE_INTERVAL_TICKS, 20);
         if (gameTime % pulse != 0) return;
+        MinecraftServer server = level.getServer();
 
-        // 1.4.9 (RECS §2.6): scan only active mobile musicians, not every
-        // player on the level. Membership is granted by onScreenOpened (free-
-        // play path) and the periodic discovery scan below for the NBT-marked
-        // autoplay path. On a server with zero IM users this loop is empty.
-        if (!ACTIVE_MOBILE_MUSICIANS.isEmpty()) {
-            // Snapshot to a list — tickPlayer can call clearImmediate which
-            // removes from the set, ConcurrentModificationException-safe but
-            // we want stable iteration anyway.
-            for (UUID uuid : List.copyOf(ACTIVE_MOBILE_MUSICIANS)) {
-                ServerPlayer p = level.getServer() == null
-                        ? null
-                        : level.getServer().getPlayerList().getPlayer(uuid);
-                if (p == null || p.serverLevel() != level) continue;
-                tickPlayer(level, p, gameTime);
+        for (UUID uuid : List.copyOf(ACTIVE_MOBILE_MUSICIANS)) {
+            ServerPlayer p = server.getPlayerList().getPlayer(uuid);
+            if (p == null) {
+                retire(server, uuid);
+                continue;
             }
+            if (p.serverLevel() != level) continue;
+            tickPlayer(level, p, gameTime);
         }
 
-        // Periodic discovery — pick up players who triggered IM autoplay
-        // without ever opening the IM screen this session. Once they're
-        // detected they get added to ACTIVE_MOBILE_MUSICIANS and the cheap
-        // path above takes over.
-        long pulsesPerDiscovery = (long) DISCOVERY_PULSE_INTERVAL * pulse;
-        if (gameTime - lastDiscoveryGameTime >= pulsesPerDiscovery) {
-            lastDiscoveryGameTime = gameTime;
+        Long last = LAST_DISCOVERY.get(level.dimension());
+        if (GameClock.elapsed(gameTime, last == null ? GameClock.NEVER : last, (long) DISCOVERY_PULSE_INTERVAL * pulse)) {
+            LAST_DISCOVERY.put(level.dimension(), gameTime);
             for (ServerPlayer p : level.players()) {
                 if (ACTIVE_MOBILE_MUSICIANS.contains(p.getUUID())) continue;
                 if (ImmersiveMelodiesCompat.findActivePlayingStack(p) != null) {
@@ -187,403 +133,398 @@ public final class ImmersiveMelodiesAuraHandler {
             }
         }
 
-        // 1.6.0: Tier-1 NPC mobile performers (registered via
-        // registerActiveMobileNpc by their adapter). Walks a separate set
-        // because NPCs are not resolved through the player list.
-        if (!ACTIVE_MOBILE_NPCS.isEmpty()) {
-            for (UUID uuid : List.copyOf(ACTIVE_MOBILE_NPCS)) {
-                net.minecraft.world.entity.Entity e = level.getEntity(uuid);
-                if (!(e instanceof LivingEntity living) || !living.isAlive()) {
-                    unregisterActiveMobileNpc(uuid);
-                    continue;
-                }
-                IAuraPerformer perf = PerformerRegistry.wrap(living, PerformerTier.MOBILE).orElse(null);
-                if (perf == null) {
-                    unregisterActiveMobileNpc(uuid);
-                    continue;
-                }
-                tickPerformer(level, perf, gameTime);
+        for (Map.Entry<UUID, ResourceKey<Level>> e : List.copyOf(ACTIVE_MOBILE_NPCS.entrySet())) {
+            if (!e.getValue().equals(level.dimension())) continue; // active in another level
+            Entity entity = level.getEntity(e.getKey());
+            if (!(entity instanceof LivingEntity living) || !living.isAlive()) {
+                unregisterActiveMobileNpc(e.getKey());
+                continue;
             }
+            IAuraPerformer perf = PerformerRegistry.wrap(living, PerformerTier.MOBILE).orElse(null);
+            if (perf == null) {
+                unregisterActiveMobileNpc(e.getKey());
+                continue;
+            }
+            tickPerformer(level, perf, gameTime);
         }
     }
 
     private static void tickPlayer(ServerLevel level, ServerPlayer player, long gameTime) {
         MobileAuraState state = STATES.computeIfAbsent(player.getUUID(), id -> new MobileAuraState());
 
-        // 1.4.9 (RECS §2.7): amortized prune of dead-entity ids from
-        // affectedTargets. Once a minute is plenty — the map only grows when
-        // mobs die mid-aura, and the cost of a missed prune is just a few
-        // extra hash buckets, not a correctness issue.
-        if (gameTime - state.lastPruneTick >= 1200) {
-            state.lastPruneTick = gameTime;
-            state.affectedTargets.keySet().removeIf(id -> level.getEntity(id) == null);
-        }
-
-        // Suppression: stationary tier wins.
-        if (EIServerConfig.SUPPRESS_MOBILE_WHEN_STATIONARY_ACTIVE.get()
+        if (EIServerConfig.safe(EIServerConfig.SUPPRESS_MOBILE_WHEN_STATIONARY_ACTIVE, Boolean.TRUE)
                 && AuraManager.isActive(player.getUUID(), gameTime)) {
-            clearImmediate(level, state);
-            ACTIVE_MOBILE_MUSICIANS.remove(player.getUUID());
+            // Stationary tier wins. Stay in the active set so the mobile aura resumes
+            // on the next pulse after the stationary performance ends.
+            clearImmediate(level.getServer(), player.getUUID(), state);
+            state.suppressed = true;
+            return;
+        }
+        state.suppressed = false;
+
+        ImmersiveMelodiesCompat.HeldInstrument held = ImmersiveMelodiesCompat.findActivePlayingStack(player);
+        ResourceLocation instrumentId;
+        ItemStack stack;
+        boolean autoplay = held != null;
+        if (autoplay) {
+            instrumentId = held.instrumentId();
+            stack = held.stack();
+        } else {
+            instrumentId = state.screenOpenInstrumentId;
+            stack = resolveHeldStackFor(player, instrumentId);
+        }
+        int freePlayNotes = state.verifiedNotesSincePulse;
+        state.verifiedNotesSincePulse = 0;
+        if (instrumentId == null || stack == null || TemporaryPropFilter.isTemporaryProp(stack)) {
+            PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.MOBILE, StopReason.SILENCE);
+            handleIdle(level, player.getUUID(), state, gameTime, true);
+            return;
+        }
+        if (InstrumentDurability.isBroken(stack)) {
+            clearImmediate(level.getServer(), player.getUUID(), state);
+            PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.MOBILE, StopReason.BROKEN);
             return;
         }
 
-        // Two valid activation paths for a mobile aura this pulse:
-        //   (1) player holds an IM instrument with playing=true NBT (IM autoplay).
-        //   (2) player has an IM screen open — tracked via onScreenOpened from
-        //       AuraOverlayInjector. Covers free-play mode where IM never sets
-        //       playing=true, which is what the user reported as "clicking the
-        //       picker does nothing".
-        ImmersiveMelodiesCompat.HeldInstrument held =
-                ImmersiveMelodiesCompat.findActivePlayingStack(player);
-        ResourceLocation activeInstrumentId = held != null ? held.instrumentId() : state.screenOpenInstrumentId;
-        net.minecraft.world.item.ItemStack heldStack = held != null
-                ? held.stack()
-                : resolveHeldStackFor(player, activeInstrumentId);
-
-        if (activeInstrumentId == null) {
-            handleIdle(level, state, gameTime, player.getUUID());
+        boolean hookAvailable = ImmersiveMelodiesFreePlay.hookApplied();
+        boolean verifiedFreePlay = !autoplay && isVerifiedFreePlay(state, instrumentId, gameTime);
+        boolean compatScreenOnly = !autoplay && !hookAvailable && instrumentId.equals(state.screenOpenInstrumentId);
+        boolean playing = autoplay || verifiedFreePlay;
+        if (!playing && !compatScreenOnly) {
+            PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.MOBILE, StopReason.SILENCE);
+            handleIdle(level, player.getUUID(), state, gameTime, true);
             return;
         }
 
-        // Broken-state gate: if the held stack's durability is 0, treat as idle
-        // so the aura expires and the player isn't rewarded for a broken instrument.
-        // IM's own sound pipeline is untouched — we don't try to block its audio.
-        if (heldStack != null && InstrumentDurability.isBroken(heldStack)) {
-            handleIdle(level, state, gameTime, player.getUUID());
+        AuraPreset aura = MobileInstrumentAuraMapping.resolveFor(player.getServer(), player.getUUID(), instrumentId);
+        syncSelectionIfChanged(player, state, instrumentId, aura);
+        if (aura == null || (aura.isSpell() && !playing)) {
+            // Off / no aura for this instrument: the instrument plays, EI adds nothing.
+            switchAura(level.getServer(), player.getUUID(), state, null, instrumentId);
+            state.lastActiveTick = gameTime;
+            if (playing) chargePulse(level, player.getUUID(), state, player, stack, null);
             return;
         }
-
-        AuraPreset aura = MobileInstrumentAuraMapping.resolveFor(
-                player.getServer(), player.getUUID(), activeInstrumentId);
-        if (aura == null) {
-            handleIdle(level, state, gameTime, player.getUUID());
-            return;
-        }
-
-        // Switch cleanup: if the resolved aura changed, strip the old one before applying the new.
-        if (state.activeAura != null && !state.activeAura.id().equals(aura.id())) {
-            AuraApplicator.clear(
-                    level,
-                    state.activeAura,
-                    maxExpectedDurationFor(state.activeAura),
-                    state.affectedTargets
-            );
-        }
-
-        if (aura.isOffensive() && !EIServerConfig.OFFENSIVE_AURAS_ENABLED.get()) {
-            // Master kill switch — idle out instead of applying.
-            handleIdle(level, state, gameTime, player.getUUID());
-            return;
-        }
-
-        state.activeAura = aura;
-        state.instrumentId = activeInstrumentId;
+        switchAura(level.getServer(), player.getUUID(), state, aura.id(), instrumentId);
         state.lastActiveTick = gameTime;
 
         int radius = resolveMobileRadius(aura);
-        int duration = aura.getEffectiveDuration();
-        TargetingProfile profile = aura.isOffensive()
-                ? TargetingProfiles.mobileOffensive()
-                : TargetingProfiles.mobilePositive();
-        // 1.6.0: route through the performer-aware overload. Wrapping the
-        // player here is the boundary call — byte-identical for the player
-        // path because PlayerPerformer.entity() is the same ServerPlayer.
-        AuraApplicator.apply(
-                new PlayerPerformer(player, PerformerTier.MOBILE),
-                aura,
-                radius,
-                duration,
-                profile,
-                state.affectedTargets
-        );
-
-        // Visual feedback: spawn the aura-note particle plume so the player
-        // can see the mobile aura is active. Matches the stationary tier's
-        // post-apply particle call — users otherwise saw zero visual signal
-        // that an IM instrument's aura was working.
-        AuraManager.spawnAuraNotes(player, aura, radius);
-
-        // Durability damage — one cost per successful pulse, polarity-aware.
-        // Only charges when the player is actually holding the instrument (held
-        // != null). Screen-open-only activation (e.g. browsing melody list in
-        // the menu) doesn't consume durability — matches the user intuition
-        // that durability tracks play, not browsing.
-        if (held != null && heldStack != null && EIServerConfig.DURABILITY_ENABLED.get()) {
-            int cost = EIServerConfig.DURABILITY_COST_PER_MOBILE_PULSE.get();
-            if (aura.isOffensive()) {
-                cost *= EIServerConfig.OFFENSIVE_DURABILITY_COST_MULT.get();
-            }
-            boolean brokeNow = InstrumentDurability.damage(heldStack, cost, player);
-            if (brokeNow) {
-                clearImmediate(level, state);
-            }
+        PlayerPerformer perf = new PlayerPerformer(player, PerformerTier.MOBILE);
+        if (aura.isSpell()) {
+            PerformanceSpellScheduler.onActivity(perf, PerformerTier.MOBILE, aura);
+        } else {
+            applyLegacy(perf, state, aura, radius);
         }
+        AuraManager.spawnAuraNotes(player, aura, radius);
+        if (playing) chargePulse(level, player.getUUID(), state, player, stack, aura);
+        if (freePlayNotes > 0 && !autoplay) state.lastActiveTick = gameTime;
     }
 
-    /**
-     * 1.6.0: NPC mobile pulse handler. Mirrors {@link #tickPlayer} but with no
-     * IM autoplay NBT path and no chat-throttled messages — NPC adapter goals
-     * own those concerns. State map is shared (keyed by entity UUID) so the
-     * existing prune + cleanup helpers work unchanged.
-     *
-     * <p>The performer's {@link IAuraPerformer#instrumentStack()} drives the
-     * broken-state gate; the per-tier mobile aura lookup goes through the
-     * existing {@link MobileInstrumentAuraMapping}. Durability damage is
-     * charged on every pulse the performer is actually playing.
-     */
+    /** NPC mobile pulse: goal-registered performers holding an IM instrument. */
     private static void tickPerformer(ServerLevel level, IAuraPerformer perf, long gameTime) {
         UUID id = perf.entity().getUUID();
         MobileAuraState state = STATES.computeIfAbsent(id, k -> new MobileAuraState());
-
-        if (gameTime - state.lastPruneTick >= 1200) {
-            state.lastPruneTick = gameTime;
-            state.affectedTargets.keySet().removeIf(eid -> level.getEntity(eid) == null);
-        }
-
-        net.minecraft.world.item.ItemStack heldStack = perf.instrumentStack();
-        if (heldStack.isEmpty()) {
-            handleIdleGeneric(level, state, gameTime, id);
+        ItemStack stack = perf.instrumentStack();
+        ResourceLocation instrumentId = stack.isEmpty() ? null : ForgeRegistries.ITEMS.getKey(stack.getItem());
+        if (instrumentId == null || TemporaryPropFilter.isTemporaryProp(stack)
+                || InstrumentDurability.isBroken(stack) || !perf.canPerformNow(level)) {
+            handleIdle(level, id, state, gameTime, false);
             return;
         }
-        ResourceLocation activeInstrumentId =
-                net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(heldStack.getItem());
-        if (activeInstrumentId == null) {
-            handleIdleGeneric(level, state, gameTime, id);
-            return;
-        }
-        if (InstrumentDurability.isBroken(heldStack)) {
-            handleIdleGeneric(level, state, gameTime, id);
-            return;
-        }
-        if (!perf.canPerformNow(level)) {
-            handleIdleGeneric(level, state, gameTime, id);
-            return;
-        }
-
-        AuraPreset aura = MobileInstrumentAuraMapping.resolveFor(
-                level.getServer(), id, activeInstrumentId);
+        AuraPreset aura = MobileInstrumentAuraMapping.resolveFor(level.getServer(), id, instrumentId);
         if (aura == null) {
-            handleIdleGeneric(level, state, gameTime, id);
+            switchAura(level.getServer(), id, state, null, instrumentId);
+            state.lastActiveTick = gameTime;
             return;
         }
-
-        if (state.activeAura != null && !state.activeAura.id().equals(aura.id())) {
-            AuraApplicator.clear(
-                    level,
-                    state.activeAura,
-                    maxExpectedDurationFor(state.activeAura),
-                    state.affectedTargets
-            );
-        }
-
-        if (aura.isOffensive() && !EIServerConfig.OFFENSIVE_AURAS_ENABLED.get()) {
-            handleIdleGeneric(level, state, gameTime, id);
-            return;
-        }
-
-        state.activeAura = aura;
-        state.instrumentId = activeInstrumentId;
+        switchAura(level.getServer(), id, state, aura.id(), instrumentId);
         state.lastActiveTick = gameTime;
-
         int radius = resolveMobileRadius(aura);
-        int duration = aura.getEffectiveDuration();
-        TargetingProfile profile = aura.isOffensive()
-                ? TargetingProfiles.mobileOffensive()
-                : TargetingProfiles.mobilePositive();
-        AuraApplicator.apply(perf, aura, radius, duration, profile, state.affectedTargets);
+        if (aura.isSpell()) {
+            PerformanceSpellScheduler.onActivity(perf, PerformerTier.MOBILE, aura);
+        } else {
+            applyLegacy(perf, state, aura, radius);
+        }
         AuraManager.spawnAuraNotes(perf.entity(), aura, radius);
-
-        if (EIServerConfig.DURABILITY_ENABLED.get()) {
-            int cost = EIServerConfig.DURABILITY_COST_PER_MOBILE_PULSE.get();
-            if (aura.isOffensive()) cost *= EIServerConfig.OFFENSIVE_DURABILITY_COST_MULT.get();
-            InstrumentDurability.damage(heldStack, cost, null);
-        }
+        chargePulse(level, id, state, null, stack, aura);
     }
 
-    /**
-     * Generic idle handler shared by NPC pulse — mirrors {@link #handleIdle}
-     * but drops player-specific {@code ACTIVE_MOBILE_MUSICIANS} membership.
-     * For NPCs membership lives in {@code ACTIVE_MOBILE_NPCS} and is managed
-     * by the adapter goal explicitly.
-     */
-    private static void handleIdleGeneric(ServerLevel level, MobileAuraState state, long gameTime, UUID id) {
-        if (state.activeAura == null) return;
-        int linger = EIServerConfig.MOBILE_LINGER_TICKS.get();
-        if (gameTime - state.lastActiveTick < linger) return;
-        AuraApplicator.clear(
-                level,
-                state.activeAura,
-                maxExpectedDurationFor(state.activeAura),
-                state.affectedTargets
-        );
-        state.activeAura = null;
-        state.instrumentId = null;
+    private static void applyLegacy(IAuraPerformer perf, MobileAuraState state, AuraPreset aura, int radius) {
+        TargetingProfile profile = aura.isOffensive() ? TargetingProfiles.mobileOffensive() : TargetingProfiles.mobilePositive();
+        state.appliedIn = perf.entity().level().dimension();
+        AuraApplicator.apply(perf, aura, radius, aura.getEffectiveDuration(), profile);
+        state.lastTargetCount = EffectLedger.activeTargetCount(perf.entity().getUUID(), perf.entity().level().getGameTime());
     }
 
-    /**
-     * Screen-open-only path helper: find the matching held stack for the
-     * instrument whose IM screen is open. Used for the broken-state gate and
-     * (not currently) durability decrements. Returns null if the instrument
-     * isn't in either hand.
-     */
-    @Nullable
-    private static net.minecraft.world.item.ItemStack resolveHeldStackFor(
-            ServerPlayer player, @Nullable ResourceLocation instrumentId
-    ) {
-        if (instrumentId == null) return null;
-        for (net.minecraft.world.item.ItemStack stack : player.getHandSlots()) {
-            if (stack.isEmpty()) continue;
-            net.minecraft.resources.ResourceLocation itemId =
-                    net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.getItem());
-            if (instrumentId.equals(itemId)) return stack;
-        }
-        return null;
-    }
-
-    /**
-     * Player has no playing IM stack this pulse. Start (or continue) the linger
-     * countdown; once it expires, strip effects from tracked targets and drop
-     * them from the active-musician set so the per-tick scan stops hitting
-     * them. They'll be re-added by {@link #onScreenOpened} or the discovery
-     * scan if they pick the instrument back up.
-     */
-    private static void handleIdle(ServerLevel level, MobileAuraState state, long gameTime, java.util.UUID playerId) {
-        if (state.activeAura == null) {
-            // No active aura AND no held playing stack AND no screen open
-            // (caller's invariant when calling this): drop the player from the
-            // active set after the linger window so the cheap-path scan
-            // doesn't churn on idle players.
-            int linger = EIServerConfig.MOBILE_LINGER_TICKS.get();
-            if (state.screenOpenInstrumentId == null
-                    && gameTime - state.lastActiveTick >= linger) {
-                ACTIVE_MOBILE_MUSICIANS.remove(playerId);
+    /** Change the running aura; releases the previous aura's effects and spell session. */
+    private static void switchAura(MinecraftServer server, UUID id, MobileAuraState state,
+                                   @Nullable String auraId, ResourceLocation instrumentId) {
+        boolean changed = !java.util.Objects.equals(auraId, state.activeAuraId)
+                || (state.instrumentId != null && !state.instrumentId.equals(instrumentId));
+        if (changed) {
+            if (state.activeAuraId != null) {
+                EffectLedger.release(server, id, null);
+                PerformanceSpellScheduler.stopTier(id, PerformerTier.MOBILE, StopReason.AURA_CHANGED);
             }
-            return;
+            state.lastTargetCount = 0;
         }
+        state.activeAuraId = auraId;
+        state.instrumentId = instrumentId;
+    }
 
-        int linger = EIServerConfig.MOBILE_LINGER_TICKS.get();
-        if (gameTime - state.lastActiveTick < linger) return;
-
-        AuraApplicator.clear(
-                level,
-                state.activeAura,
-                maxExpectedDurationFor(state.activeAura),
-                state.affectedTargets
-        );
-        state.activeAura = null;
-        state.instrumentId = null;
-        if (state.screenOpenInstrumentId == null) {
-            ACTIVE_MOBILE_MUSICIANS.remove(playerId);
+    /** One polarity-aware durability charge for a verified pulse (also in practice mode, if configured). */
+    private static void chargePulse(ServerLevel level, UUID id, MobileAuraState state, @Nullable ServerPlayer player,
+                                    ItemStack stack, @Nullable AuraPreset aura) {
+        if (TemporaryPropFilter.isTemporaryProp(stack)) return;
+        if (!EIServerConfig.isDurabilityEnabledSafe()) return;
+        if (aura == null && !EIServerConfig.safe(EIServerConfig.PRACTICE_MODE_WEARS_INSTRUMENT, Boolean.TRUE)) return;
+        int cost = EIServerConfig.safe(EIServerConfig.DURABILITY_COST_PER_MOBILE_PULSE, 1);
+        if (aura != null && aura.isOffensive()) cost *= EIServerConfig.safe(EIServerConfig.OFFENSIVE_DURABILITY_COST_MULT, 2);
+        if (InstrumentDurability.damage(stack, cost, player)) {
+            clearImmediate(level.getServer(), id, state);
+            PerformanceSpellScheduler.stopTier(id, PerformerTier.MOBILE, StopReason.BROKEN);
         }
     }
 
-    /** Immediate clear (suppression / explicit lifecycle clear), no linger. */
-    private static void clearImmediate(ServerLevel level, MobileAuraState state) {
-        if (state.activeAura == null && state.affectedTargets.isEmpty()) return;
-        AuraApplicator.clear(
-                level,
-                state.activeAura,
-                maxExpectedDurationFor(state.activeAura),
-                state.affectedTargets
-        );
-        // Defensive: if activeAura was null but affectedTargets was non-empty,
-        // AuraApplicator.clear early-returns without clearing the map. Ensure
-        // no orphaned entries survive.
-        state.affectedTargets.clear();
-        state.activeAura = null;
-        state.instrumentId = null;
+    private static boolean isVerifiedFreePlay(MobileAuraState state, ResourceLocation instrumentId, long gameTime) {
+        if (state.screenOpenInstrumentId == null || !state.screenOpenInstrumentId.equals(instrumentId)) return false;
+        long window = 2L * EIServerConfig.safe(EIServerConfig.MOBILE_PULSE_INTERVAL_TICKS, 20) + 1;
+        return GameClock.within(gameTime, state.lastVerifiedNoteTick, window + 1);
     }
 
-    // --- Lifecycle hooks (wired from InstrumentStateHandler + InstrumentOpenC2SPacket) ---
-
-    /**
-     * Client reported that an IM screen opened. Records the instrument id on
-     * the mobile state; the next tick applies the aura even without
-     * {@code playing=true} on the stack. This is how free-play mode gets aura
-     * coverage — the user's "click the picker, nothing happens" complaint was
-     * exactly this path being missing.
-     */
-    public static void onScreenOpened(ServerPlayer player, ResourceLocation instrumentId) {
-        MobileAuraState state = STATES.computeIfAbsent(player.getUUID(), id -> new MobileAuraState());
-        state.screenOpenInstrumentId = instrumentId;
-        // Nudge lastActiveTick so a just-opened screen doesn't immediately go idle.
-        state.lastActiveTick = player.level().getGameTime();
-        // 1.4.9 (RECS §2.6): activate this player for the cheap-path tick scan.
+    /** A free-play note reached the server for the IM screen the player has open (instrument held). */
+    static void onVerifiedFreePlayNote(ServerPlayer player) {
+        if (!ImmersiveMelodiesCompat.isAvailable()) return;
+        MobileAuraState state = STATES.get(player.getUUID());
+        if (state == null || state.screenOpenInstrumentId == null) return;
+        if (resolveHeldStackFor(player, state.screenOpenInstrumentId) == null) return;
+        long now = player.level().getGameTime();
+        state.verifiedNotesSincePulse++;
+        if (state.lastVerifiedNoteTick == now) return;
+        state.lastVerifiedNoteTick = now;
+        state.lastActiveTick = now;
         ACTIVE_MOBILE_MUSICIANS.add(player.getUUID());
     }
 
-    /** Client reported that the IM screen closed — drop the screen-open flag. */
+    /** Last verified free-play note tick for diagnostics ({@link GameClock#NEVER} = none). */
+    public static long lastVerifiedFreePlayTick(UUID playerId) {
+        MobileAuraState state = STATES.get(playerId);
+        return state == null ? GameClock.NEVER : state.lastVerifiedNoteTick;
+    }
+
+    /** No playback this pulse: linger, then release effects (and leave the active set when nothing is open). */
+    private static void handleIdle(ServerLevel level, UUID id, MobileAuraState state, long gameTime, boolean player) {
+        int linger = EIServerConfig.safe(EIServerConfig.MOBILE_LINGER_TICKS, 60);
+        if (GameClock.within(gameTime, state.lastActiveTick, linger)) return;
+        if (state.activeAuraId != null || state.lastTargetCount > 0) {
+            clearImmediate(level.getServer(), id, state);
+        }
+        if (player && state.screenOpenInstrumentId == null) ACTIVE_MOBILE_MUSICIANS.remove(id);
+    }
+
+    /** Immediate release (suppression, break, explicit clear). */
+    private static void clearImmediate(MinecraftServer server, UUID id, MobileAuraState state) {
+        if (state.activeAuraId != null || state.lastTargetCount > 0) {
+            EffectLedger.release(server, id, null);
+            PerformanceSpellScheduler.stopTier(id, PerformerTier.MOBILE, StopReason.CLOSED);
+        } else {
+            PerformanceSpellScheduler.stopTier(id, PerformerTier.MOBILE, StopReason.CLOSED);
+        }
+        state.activeAuraId = null;
+        state.instrumentId = null;
+        state.lastTargetCount = 0;
+    }
+
+    private static void retire(MinecraftServer server, UUID id) {
+        MobileAuraState state = STATES.remove(id);
+        if (state != null) clearImmediate(server, id, state);
+        ACTIVE_MOBILE_MUSICIANS.remove(id);
+        LAST_OPEN_PACKET_TICK.remove(id);
+    }
+
+    // --- Selection --------------------------------------------------------------------
+
+    /** Player chose what an IM instrument does. Validated, persisted, always answered. */
+    public static void selectMobile(ServerPlayer player, ResourceLocation instrumentId, AuraSelections.Choice choice) {
+        MobileAuraState state = STATES.computeIfAbsent(player.getUUID(), id -> new MobileAuraState());
+        long now = player.level().getGameTime();
+        if (GameClock.within(now, state.lastSelectionTick, 5)) {
+            sendSelection(player, instrumentId, true);
+            return;
+        }
+        state.lastSelectionTick = now;
+        if (choice.mode() == SelectionMode.EXPLICIT) {
+            Map<String, SelectionRules.PresetView> views = AuraRegistry.presetViews();
+            if (!SelectionRules.accepts(BuffTier.MOBILE, choice.auraId(),
+                    MobileInstrumentAuraMapping.table().view(instrumentId), views, views.values())) {
+                sendSelection(player, instrumentId, true);
+                return;
+            }
+        }
+        AuraSelections.get(player.getServer()).set(player.getUUID(), BuffTier.MOBILE, instrumentId, choice);
+        sendSelection(player, instrumentId, false);
+    }
+
+    /** Re-send the authoritative mobile choice for an instrument (stale-revision recovery, login). */
+    public static void resendSelection(ServerPlayer player, @Nullable ResourceLocation instrumentId) {
+        if (instrumentId != null) sendSelection(player, instrumentId, false);
+    }
+
+    private static void sendSelection(ServerPlayer player, ResourceLocation instrumentId, boolean rejected) {
+        AuraSelections.Choice stored = AuraSelections.get(player.getServer()).get(player.getUUID(), BuffTier.MOBILE, instrumentId);
+        SelectionRules.Outcome out = AuraRegistry.resolveChoice(BuffTier.MOBILE, instrumentId, stored);
+        EIPacketHandler.sendToPlayer(new SyncAuraSelectionS2CPacket(BuffTier.MOBILE, instrumentId, stored.mode(),
+                out.auraId(), out.reason(), rejected, AuraRegistry.revision()), player);
+        MobileAuraState state = STATES.get(player.getUUID());
+        if (state != null) {
+            state.lastSentAuraId = out.auraId();
+            state.lastSentInstrument = instrumentId;
+        }
+    }
+
+    private static void syncSelectionIfChanged(ServerPlayer player, MobileAuraState state, ResourceLocation instrumentId,
+                                               @Nullable AuraPreset aura) {
+        String id = aura == null ? null : aura.id();
+        if (!instrumentId.equals(state.lastSentInstrument) || !java.util.Objects.equals(id, state.lastSentAuraId)) {
+            sendSelection(player, instrumentId, false);
+        }
+    }
+
+    // --- Screen lifecycle ---------------------------------------------------------------
+
+    /** Client reported an IM screen opened (throttled; the instrument must be held). */
+    public static void onScreenOpened(ServerPlayer player, ResourceLocation instrumentId) {
+        long now = player.level().getGameTime();
+        Long last = LAST_OPEN_PACKET_TICK.get(player.getUUID());
+        if (GameClock.within(now, last == null ? GameClock.NEVER : last, 5)) return;
+        LAST_OPEN_PACKET_TICK.put(player.getUUID(), now);
+        if (resolveHeldStackFor(player, instrumentId) == null) {
+            EffectiveInstrumentsMod.LOGGER.debug("Ignoring mobile screen-open for '{}' from {} — instrument not held",
+                    instrumentId, player.getName().getString());
+            return;
+        }
+        MobileAuraState state = STATES.computeIfAbsent(player.getUUID(), id -> new MobileAuraState());
+        state.screenOpenInstrumentId = instrumentId;
+        ACTIVE_MOBILE_MUSICIANS.add(player.getUUID());
+        sendSelection(player, instrumentId, false);
+    }
+
+    /**
+     * Client reported the IM screen closed. Never throttled and idempotent: it clears
+     * the open-screen flag for the matching instrument at once. The musician stays in
+     * the active set so the configured linger and the effect release still run.
+     */
     public static void onScreenClosed(ServerPlayer player, ResourceLocation instrumentId) {
+        LAST_OPEN_PACKET_TICK.remove(player.getUUID());
         MobileAuraState state = STATES.get(player.getUUID());
         if (state == null) return;
         if (instrumentId.equals(state.screenOpenInstrumentId)) {
             state.screenOpenInstrumentId = null;
-        }
-        // If the player closed the screen and isn't holding a playing stack
-        // either, drop them from the active set so the tick scan stops
-        // hitting them. handleIdle() will strip residual effects after the
-        // configured linger window.
-        if (state.screenOpenInstrumentId == null
-                && ImmersiveMelodiesCompat.findActivePlayingStack(player) == null) {
-            ACTIVE_MOBILE_MUSICIANS.remove(player.getUUID());
+            if (ImmersiveMelodiesCompat.findActivePlayingStack(player) == null) {
+                PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.MOBILE, StopReason.CLOSED);
+            }
         }
     }
 
-    /** Drop all per-player state. Called on logout. No effect-strip needed — the player is gone. */
     public static void onPlayerLogout(UUID playerId) {
-        STATES.remove(playerId);
-        LAST_OPEN_PACKET_TICK.remove(playerId);
+        retire(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer(), playerId);
     }
 
-    /**
-     * Force-clear mobile effects and state for a player on the current tick.
-     * Called on death so respawned players don't retain ghost mobile buffs.
-     */
+    /** Death / dimension change / broken instrument: release now, keep nothing open. */
     public static void onExplicitClear(ServerPlayer player) {
         MobileAuraState state = STATES.get(player.getUUID());
         if (state == null) return;
-        clearImmediate(player.serverLevel(), state);
+        state.screenOpenInstrumentId = null;
+        clearImmediate(player.getServer(), player.getUUID(), state);
     }
 
-    // --- Helpers ---
+    /** Master switch off: release every mobile performer. */
+    public static void releaseAll(MinecraftServer server) {
+        for (Map.Entry<UUID, MobileAuraState> e : STATES.entrySet()) clearImmediate(server, e.getKey(), e.getValue());
+    }
 
-    // Mobile-tier profiles now live on TargetingProfiles — one source of truth
-    // for category inclusion across tiers. The old mobile-specific config keys
-    // (MOBILE_ALLOW_SELF_BUFF, MOBILE_INCLUDE_OTHER_PLAYERS, MOBILE_INCLUDE_TAMED_PETS)
-    // are deprecated; see EIServerConfig comments.
+    /** Server stopped. */
+    public static void clearForServerStop() {
+        STATES.clear();
+        LAST_OPEN_PACKET_TICK.clear();
+        ACTIVE_MOBILE_MUSICIANS.clear();
+        ACTIVE_MOBILE_NPCS.clear();
+        LAST_DISCOVERY.clear();
+    }
 
-    /**
-     * Resolve radius for a mobile preset. Mirrors the intent of
-     * {@link AuraPreset#getEffectiveRadius()} but uses the mobile default instead
-     * of the stationary one when the JSON radius is -1.
-     */
-    private static int resolveMobileRadius(AuraPreset aura) {
+    /** Adapter API: an NPC performer entered a mobile performance in its current level. */
+    public static void registerActiveMobileNpc(UUID entityId) {
+        MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+        if (server == null) return;
+        for (ServerLevel level : server.getAllLevels()) {
+            if (level.getEntity(entityId) != null) {
+                registerActiveMobileNpc(entityId, level.dimension());
+                return;
+            }
+        }
+    }
+
+    public static void registerActiveMobileNpc(UUID entityId, ResourceKey<Level> dimension) {
+        ACTIVE_MOBILE_NPCS.put(entityId, dimension);
+    }
+
+    public static void unregisterActiveMobileNpc(UUID entityId) {
+        ACTIVE_MOBILE_NPCS.remove(entityId);
+        retire(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer(), entityId);
+        PerformanceSpellScheduler.stop(entityId, StopReason.CLOSED);
+    }
+
+    public static java.util.Set<UUID> activeMobileNpcIds() {
+        return java.util.Set.copyOf(ACTIVE_MOBILE_NPCS.keySet());
+    }
+
+    public static boolean isMobileNpcActive(UUID entityId) {
+        return ACTIVE_MOBILE_NPCS.containsKey(entityId);
+    }
+
+    // --- Helpers -----------------------------------------------------------------------
+
+    /** The held stack for an instrument id, main hand first. */
+    @Nullable
+    static ItemStack resolveHeldStackFor(ServerPlayer player, @Nullable ResourceLocation instrumentId) {
+        if (instrumentId == null) return null;
+        for (ItemStack stack : player.getHandSlots()) {
+            if (stack.isEmpty() || TemporaryPropFilter.isTemporaryProp(stack)) continue;
+            if (instrumentId.equals(ForgeRegistries.ITEMS.getKey(stack.getItem()))) return stack;
+        }
+        return null;
+    }
+
+    /** Preset radius capped at {@value #MOBILE_RADIUS_CAP}, or the mobile default. */
+    static int resolveMobileRadius(AuraPreset aura) {
         int override = aura.radiusOverride();
-        if (override >= 0) return override;
-        return EIServerConfig.MOBILE_DEFAULT_RADIUS.get();
+        if (override >= 0) return Math.min(override, MOBILE_RADIUS_CAP);
+        return EIServerConfig.safe(EIServerConfig.MOBILE_DEFAULT_RADIUS, 8);
     }
 
-    private static int maxExpectedDurationFor(@Nullable AuraPreset aura) {
-        if (aura == null) return 0;
-        return aura.getEffectiveDuration() + EIServerConfig.MOBILE_PULSE_INTERVAL_TICKS.get() * 2;
-    }
+    // --- Views ---------------------------------------------------------------------------
 
-    // --- Testing / status query ---
-
-    /** Read-only view of a player's current mobile state (for status command + API). */
+    /** Read-only view of a performer's mobile state (status command, API, indicator). */
     @Nullable
     public static MobileStateView getView(UUID playerId) {
         MobileAuraState state = STATES.get(playerId);
-        if (state == null || state.activeAura == null) return null;
-        return new MobileStateView(state.instrumentId, state.activeAura.id(), state.affectedTargets.size());
+        if (state == null || state.activeAuraId == null) return null;
+        return new MobileStateView(state.instrumentId, state.activeAuraId, state.lastTargetCount);
     }
 
-    /** Immutable snapshot returned by {@link #getView}. */
-    public record MobileStateView(
-            @Nullable ResourceLocation instrumentId,
-            String auraId,
-            int affectedTargetCount
-    ) {}
+    /** Fuller view for the status indicator. */
+    @Nullable
+    public static Status status(UUID id) {
+        MobileAuraState s = STATES.get(id);
+        if (s == null) return null;
+        return new Status(s.instrumentId != null ? s.instrumentId : s.screenOpenInstrumentId, s.activeAuraId,
+                s.lastTargetCount, s.suppressed, s.screenOpenInstrumentId != null, s.lastVerifiedNoteTick, s.lastActiveTick);
+    }
+
+    public record Status(@Nullable ResourceLocation instrumentId, @Nullable String auraId, int targets,
+                         boolean suppressed, boolean screenOpen, long lastNoteTick, long lastActiveTick) {}
+
+    public record MobileStateView(@Nullable ResourceLocation instrumentId, String auraId, int affectedTargetCount) {}
 
     private ImmersiveMelodiesAuraHandler() {}
 }

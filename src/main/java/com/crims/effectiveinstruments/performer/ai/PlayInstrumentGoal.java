@@ -1,13 +1,26 @@
 package com.crims.effectiveinstruments.performer.ai;
 
+import com.crims.effectiveinstruments.aura.AuraApplicator;
+import com.crims.effectiveinstruments.aura.AuraManager;
 import com.crims.effectiveinstruments.aura.AuraPreset;
 import com.crims.effectiveinstruments.aura.AuraRegistry;
-import com.crims.effectiveinstruments.aura.InstrumentAuraMapping;
+import com.crims.effectiveinstruments.aura.AuraSelections;
+import com.crims.effectiveinstruments.aura.BuffTier;
 import com.crims.effectiveinstruments.aura.Polarity;
+import com.crims.effectiveinstruments.aura.SelectionMode;
+import com.crims.effectiveinstruments.aura.SelectionRules;
+import com.crims.effectiveinstruments.compat.TemporaryPropFilter;
+import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler;
+import com.crims.effectiveinstruments.config.EIServerConfig;
 import com.crims.effectiveinstruments.event.StationaryInstrumentNoteService;
 import com.crims.effectiveinstruments.performer.IAuraPerformer;
+import com.crims.effectiveinstruments.performer.InstrumentEligibility;
+import com.crims.effectiveinstruments.performer.NpcPolicy;
 import com.crims.effectiveinstruments.performer.PerformerRegistry;
 import com.crims.effectiveinstruments.performer.PerformerTier;
+import com.crims.effectiveinstruments.spell.PerformanceSpellScheduler;
+import com.crims.effectiveinstruments.spell.StopReason;
+import com.crims.effectiveinstruments.util.GameClock;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Mob;
@@ -15,28 +28,35 @@ import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 
+import javax.annotation.Nullable;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Reusable {@link Goal} base for Tier-1 goalSelector adapters (Recruits, Guard
- * Villagers, Easy NPC, Doggy Talents, Iron's Spells summons, Ars Nouveau
- * Starbuncle). Concrete subclasses constrain {@link #canUse()} with mod-
- * specific gates (target null, combat-state checks, follow-mode checks).
+ * Reusable {@link Goal} for NPC performers (every Tier-1 adapter subclasses it).
  *
- * <p>State machine per spec §10:
- * <pre>
- * INACTIVE -> READY (instrument present, owner online, no combat)
- * READY -> PLAYING_SUPPORT | PLAYING_OFFENSIVE (preset polarity drives the split)
- * PLAYING_* -> INTERRUPTED (target acquired, hurt, owner offline, dimension change)
- * PLAYING_* -> COOLDOWN (preset duration elapsed)
- * INTERRUPTED -> COOLDOWN (1.5s linger for visual fade)
- * COOLDOWN -> READY (cooldownTicks elapsed; canUse becomes true again)
- * </pre>
- *
- * <p>{@link #tick()} delegates note processing to
- * {@link StationaryInstrumentNoteService#processNote(IAuraPerformer, ItemStack)}
- * so durability, broken-state gate, and aura record share the player path.
+ * <p>1.7.0 (handoff §5):
+ * <ul>
+ *   <li><b>Eligibility by game time.</b> The next eligible server game time is
+ *       stamped on every stop and checked in {@link #canUse()}, independent of
+ *       whether the goal ticks, so a performer plays again after its cooldown.</li>
+ *   <li><b>One resolved session.</b> Before starting, the instrument, tier, hand and
+ *       aura are resolved together: a held Immersive Melodies instrument enters the
+ *       mobile path (its pulses own aura and wear), a stationary instrument the note
+ *       path. Exactly one of them processes the performance.</li>
+ *   <li><b>Rechecks during play</b> every {@code npcs.performerScanIntervalTicks}:
+ *       the same instrument still held and unbroken, host vetoes (combat, work,
+ *       owner policy), companion mode, capacity after moving, and recent damage.</li>
+ *   <li><b>Release on every exit</b>: effects, spell session, mobile registration and
+ *       the admission slot are released in {@link #stop()}; death, removal, unload and
+ *       dimension transfer are handled by the server lifecycle hooks.</li>
+ *   <li><b>Audible phrases</b> ({@link NpcCue}) at a musical cadence; one note charge
+ *       per phrase note on the stationary path.</li>
+ *   <li><b>Policy</b> via {@link NpcPolicy} and capacity via {@link PerformanceAdmission}.</li>
+ * </ul>
  */
 public class PlayInstrumentGoal extends Goal {
 
@@ -49,105 +69,209 @@ public class PlayInstrumentGoal extends Goal {
         COOLDOWN
     }
 
+    /** Why the goal last declined to start or stopped (diagnostics), by host UUID. */
+    private static final Map<UUID, String> INHIBITION = new ConcurrentHashMap<>();
+
     protected final Mob host;
     protected State state = State.INACTIVE;
     protected int stateTicks;
-    protected IAuraPerformer perf;
-    protected int cooldownTicks = 60;
+    @Nullable protected IAuraPerformer perf;
+    protected PerformerTier tier = PerformerTier.STATIONARY;
+    @Nullable protected String adapter;
+    /** Cooldown between performances; subclasses may raise it. */
+    protected int cooldownTicks;
+    /** Ticks between phrase notes. */
+    protected int noteIntervalTicks;
+    protected long nextEligibleGameTime = GameClock.NEVER;
+
+    @Nullable private ResourceLocation instrumentId;
+    @Nullable private String auraId;
+    private int phraseSeed;
+    private int phraseIndex;
+    private int restTicks;
+    private int performanceTicks;
+    private boolean phraseOnly;
 
     public PlayInstrumentGoal(Mob host, EnumSet<Flag> mutex) {
         this.host = host;
         this.setFlags(mutex);
+        this.cooldownTicks = EIServerConfig.safe(EIServerConfig.NPCS_PERFORMER_COOLDOWN_TICKS, 60);
+        this.noteIntervalTicks = EIServerConfig.safe(EIServerConfig.NPCS_CUE_NOTE_INTERVAL_TICKS, 6);
     }
 
-    /** Sub-classes override for combat-state veto. Base requires no target + a wrappable performer. */
+    /** Combat veto shared by every adapter: no attack target. Subclasses add mod-specific vetoes. */
+    protected boolean combatAllowsPerforming() {
+        return host.getTarget() == null;
+    }
+
+    @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
     @Override
     public boolean canUse() {
-        if (host.getTarget() != null) return false;
-        perf = PerformerRegistry.wrap(host, PerformerTier.STATIONARY).orElse(null);
-        if (perf == null) return false;
-        if (perf.instrumentStack().isEmpty()) return false;
-        ServerLevel sl = (host.level() instanceof ServerLevel s) ? s : null;
-        return sl != null && perf.canPerformNow(sl) && coolDownElapsed();
+        if (!(host.level() instanceof ServerLevel level)) return false;
+        long now = level.getGameTime();
+        if (!coolDownElapsed()) return inhibit("cooldown");
+        if (!EIServerConfig.aurasEnabledSafe()) return inhibit("auras disabled (general.enabled)");
+        if (!combatAllowsPerforming()) return inhibit("in combat");
+        boolean phraseRequested = CompanionSettings.consumePhraseRequest(host.getUUID(), now);
+        if (!phraseRequested && CompanionSettings.get(level.getServer()).mode(host.getUUID())
+                == CompanionSettings.Mode.QUIET) {
+            return inhibit("quiet (companion setting)");
+        }
+        if (!resolveSession(level)) return false;
+        if (!perf.canPerformNow(level)) return inhibit("host veto (work, owner offline, state)");
+        AuraPreset preset = currentPreset();
+        if (preset != null && preset.isOffensive() && adapter != null && !NpcPolicy.adapterOffensiveAllowed(adapter)) {
+            return inhibit("offensive auras disabled for " + adapter);
+        }
+        if (!PerformanceAdmission.tryAdmit(host.getUUID(), slot(level), now)) {
+            return inhibit("waiting for capacity (npcs.maxPerformersPer*)");
+        }
+        phraseOnly = phraseRequested;
+        INHIBITION.remove(host.getUUID());
+        return true;
+    }
+
+    /** Resolve the playable instrument, its tier and the claiming adapter. */
+    private boolean resolveSession(ServerLevel level) {
+        for (PerformerTier t : new PerformerTier[]{PerformerTier.STATIONARY, PerformerTier.MOBILE}) {
+            Optional<PerformerRegistry.Wrapped> w = PerformerRegistry.wrapWithAdapter(host, t);
+            if (w.isEmpty()) continue;
+            ItemStack stack = w.get().performer().instrumentStack();
+            if (!InstrumentEligibility.isPlayable(stack, t)) continue;
+            perf = w.get().performer();
+            adapter = w.get().adapter();
+            tier = t;
+            instrumentId = ForgeRegistries.ITEMS.getKey(stack.getItem());
+            return true;
+        }
+        perf = null;
+        return inhibit("no playable instrument");
     }
 
     @Override
     public boolean canContinueToUse() {
-        return state != State.COOLDOWN && state != State.INACTIVE;
+        return perf != null && (state == State.READY || state == State.PLAYING_SUPPORT || state == State.PLAYING_OFFENSIVE);
     }
 
     @Override
     public void start() {
-        transitionTo(State.READY);
-        // 1.6.0 hotfix #5: register the NPC in IM's mobile-NPC tick set when
-        // the held instrument has a mobile mapping. Without this the mobile
-        // pulser never sees the NPC and IM-tier auras stay dormant. The
-        // registration set is idempotent + the helper is a no-op for
-        // stationary-only instruments.
-        registerForMobileIfApplicable();
+        if (!(host.level() instanceof ServerLevel level) || perf == null) return;
+        AuraPreset preset = currentPreset();
+        auraId = preset == null ? null : preset.id();
+        transitionTo(preset != null && preset.polarity() == Polarity.NEGATIVE ? State.PLAYING_OFFENSIVE : State.PLAYING_SUPPORT);
+        phraseSeed = level.random.nextInt(1 << 16);
+        phraseIndex = 0;
+        restTicks = 0;
+        performanceTicks = phraseOnly
+                ? EIServerConfig.safe(EIServerConfig.NPCS_CUE_PHRASE_NOTES, 6) * Math.max(2, noteIntervalTicks) + 1
+                : EIServerConfig.safe(EIServerConfig.NPCS_PERFORMANCE_TICKS, 200);
+        if (tier == PerformerTier.MOBILE) {
+            ImmersiveMelodiesAuraHandler.registerActiveMobileNpc(host.getUUID(), level.dimension());
+        }
+        CompanionSettings.clearPhraseRequest(host.getUUID());
     }
 
     @Override
     public void stop() {
         transitionTo(State.COOLDOWN);
-        unregisterFromMobile();
+        nextEligibleGameTime = host.level().getGameTime() + Math.max(1, cooldownTicks);
+        ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(host.getUUID());
+        AuraManager.stopPerformer(host.getUUID(), StopReason.CLOSED);
+        PerformanceSpellScheduler.stop(host.getUUID(), StopReason.CLOSED);
+        PerformanceAdmission.release(host.getUUID());
         perf = null;
-    }
-
-    private void registerForMobileIfApplicable() {
-        if (perf == null || perf.isPlayer()) return;
-        ItemStack stack = perf.instrumentStack();
-        if (stack.isEmpty()) return;
-        ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
-        if (itemId == null) return;
-        if (!com.crims.effectiveinstruments.aura.MobileInstrumentAuraMapping.hasMapping(itemId)) return;
-        com.crims.effectiveinstruments.compat.immersivemelodies
-                .ImmersiveMelodiesAuraHandler.registerActiveMobileNpc(host.getUUID());
-    }
-
-    private void unregisterFromMobile() {
-        // Idempotent: safe to call regardless of whether registration happened.
-        com.crims.effectiveinstruments.compat.immersivemelodies
-                .ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(host.getUUID());
+        auraId = null;
+        instrumentId = null;
     }
 
     @Override
     public void tick() {
-        if (!(host.level() instanceof ServerLevel level)) return;
+        if (!(host.level() instanceof ServerLevel level) || perf == null) return;
         stateTicks++;
-        switch (state) {
-            case READY -> handleReady(level);
-            case PLAYING_SUPPORT, PLAYING_OFFENSIVE -> handlePlaying(level);
-            case INTERRUPTED -> { if (stateTicks > 30) transitionTo(State.COOLDOWN); }
-            case COOLDOWN -> { if (stateTicks > cooldownTicks) transitionTo(State.INACTIVE); }
-            default -> {}
-        }
-    }
+        if (state != State.PLAYING_SUPPORT && state != State.PLAYING_OFFENSIVE) return;
 
-    private void handleReady(ServerLevel level) {
-        AuraPreset preset = currentPreset();
-        if (preset == null) {
-            transitionTo(State.INACTIVE);
+        int scan = EIServerConfig.safe(EIServerConfig.NPCS_PERFORMER_SCAN_INTERVAL_TICKS, 20);
+        if (stateTicks % Math.max(1, scan) == 0 && !stillValid(level)) {
+            transitionTo(State.INTERRUPTED);
             return;
         }
-        transitionTo(preset.polarity() == Polarity.NEGATIVE
-                ? State.PLAYING_OFFENSIVE
-                : State.PLAYING_SUPPORT);
+        if (stateTicks >= performanceTicks) {
+            transitionTo(State.COOLDOWN);
+            return;
+        }
+        if (restTicks > 0) {
+            restTicks--;
+            return;
+        }
+        if ((stateTicks - 1) % Math.max(2, noteIntervalTicks) != 0) return;
+        playPhraseNote(level);
     }
 
-    private void handlePlaying(ServerLevel level) {
-        perf.emitCue(level);
-        StationaryInstrumentNoteService.processNote(perf, perf.instrumentStack());
-        if (stateTicks % 20 == 0) {
-            if (host.getTarget() != null || host.getLastHurtByMob() != null) {
+    private void playPhraseNote(ServerLevel level) {
+        ItemStack stack = perf.instrumentStack();
+        if (stack.isEmpty() || instrumentId == null || TemporaryPropFilter.isTemporaryProp(stack)) return;
+        NpcCue.playNote(level, host, perf.instrumentHand(), instrumentId, phraseSeed, phraseIndex);
+        if (tier == PerformerTier.STATIONARY) {
+            // The note path owns stationary activation, aura application and wear.
+            boolean broken = StationaryInstrumentNoteService.processNote(perf, stack);
+            if (broken) {
                 transitionTo(State.INTERRUPTED);
                 return;
             }
-            AuraPreset preset = currentPreset();
-            if (preset == null || stateTicks >= preset.getEffectiveDuration()) {
-                transitionTo(State.COOLDOWN);
+        }
+        if (phraseIndex == 0 && auraId != null) {
+            AuraRegistry.getById(auraId).ifPresent(p -> AuraManager.spawnAuraNotes(host, p,
+                    AuraApplicator.effectiveRadius(perf, p.getEffectiveRadius())));
+        }
+        phraseIndex++;
+        int phraseNotes = EIServerConfig.safe(EIServerConfig.NPCS_CUE_PHRASE_NOTES, 6);
+        if (phraseIndex >= phraseNotes) {
+            phraseIndex = 0;
+            phraseSeed++;
+            restTicks = 2 * Math.max(2, noteIntervalTicks);
+        }
+    }
+
+    /** Recheck the session during play. */
+    private boolean stillValid(ServerLevel level) {
+        if (!EIServerConfig.aurasEnabledSafe()) return inhibit("auras disabled (general.enabled)");
+        if (!combatAllowsPerforming()) return inhibit("in combat");
+        if (host.getLastHurtByMob() != null && host.tickCount - host.getLastHurtByMobTimestamp() < 40) {
+            return inhibit("hurt");
+        }
+        ItemStack stack = perf.instrumentStack();
+        ResourceLocation id = stack.isEmpty() ? null : ForgeRegistries.ITEMS.getKey(stack.getItem());
+        if (id == null || !id.equals(instrumentId) || !InstrumentEligibility.isPlayable(stack, tier)) {
+            return inhibit("instrument changed, missing or broken");
+        }
+        if (!phraseOnly && CompanionSettings.get(level.getServer()).mode(host.getUUID()) == CompanionSettings.Mode.QUIET) {
+            return inhibit("quiet (companion setting)");
+        }
+        if (!perf.canPerformNow(level)) return inhibit("host veto (work, owner offline, state)");
+        if (!PerformanceAdmission.refresh(host.getUUID(), slot(level), level.getGameTime())) {
+            return inhibit("moved into a full chunk");
+        }
+        AuraPreset preset = currentPreset();
+        String nowId = preset == null ? null : preset.id();
+        if (!java.util.Objects.equals(nowId, auraId)) {
+            // Choice or data changed: release the old aura and continue with the new one.
+            AuraManager.stopPerformer(host.getUUID(), StopReason.AURA_CHANGED);
+            auraId = nowId;
+            if (preset != null && preset.isOffensive() && adapter != null && !NpcPolicy.adapterOffensiveAllowed(adapter)) {
+                return inhibit("offensive auras disabled for " + adapter);
             }
         }
+        return true;
+    }
+
+    private PerformanceAdmission.Slot slot(ServerLevel level) {
+        UUID owner = perf == null ? null : perf.ownerUuid().orElse(null);
+        return new PerformanceAdmission.Slot(level.dimension().location().toString(),
+                host.chunkPosition().toLong(), owner);
     }
 
     protected void transitionTo(State next) {
@@ -155,30 +279,61 @@ public class PlayInstrumentGoal extends Goal {
         this.stateTicks = 0;
     }
 
+    /** True once the cooldown deadline (server game time) has passed. */
     protected boolean coolDownElapsed() {
-        return state != State.COOLDOWN || stateTicks > cooldownTicks;
+        if (nextEligibleGameTime == GameClock.NEVER) return true;
+        long now = host.level().getGameTime();
+        // A clock that moved backwards (another world, /time set) must not lock the performer out.
+        return now >= nextEligibleGameTime || nextEligibleGameTime - now > Math.max(1, cooldownTicks);
     }
 
+    /**
+     * The aura this performer plays: its stored (companion) choice for the instrument
+     * and tier, else the instrument's default. {@code null} for Off or no usable aura.
+     */
+    @Nullable
     protected AuraPreset currentPreset() {
-        if (perf == null) return null;
-        Optional<ResourceLocation> id = perf.selectedAuraId();
-        if (id.isPresent()) {
-            return AuraRegistry.getById(id.get().getPath()).orElse(null);
-        }
-        // 1.6.0 hotfix #4: NPCs have no UI to select an aura. Fall back to the
-        // held instrument's default aura — same mapping the player path uses
-        // on instrument-screen-open. Without this fallback the goal thrashes
-        // INACTIVE → READY → INACTIVE on every tick because currentPreset
-        // returns null before AuraManager's auto-select catches up.
-        if (!perf.isPlayer()) {
-            ItemStack stack = perf.instrumentStack();
-            if (stack.isEmpty()) return null;
-            ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
-            if (itemId == null) return null;
-            String defaultId = InstrumentAuraMapping.getDefaultAuraId(itemId);
-            if (defaultId == null) return null;
-            return AuraRegistry.getById(defaultId).orElse(null);
-        }
-        return null;
+        if (perf == null || instrumentId == null) return null;
+        BuffTier buffTier = tier == PerformerTier.MOBILE ? BuffTier.MOBILE : BuffTier.STATIONARY;
+        AuraSelections.Choice choice = AuraSelections.get(host.getServer()).get(host.getUUID(), buffTier, instrumentId);
+        SelectionRules.Outcome out = AuraRegistry.resolveChoice(buffTier, instrumentId, choice);
+        if (out.auraId() == null) return null;
+        return AuraRegistry.getById(out.auraId()).filter(AuraPreset::enabled).orElse(null);
+    }
+
+    /** Current state (diagnostics). */
+    public State state() {
+        return state;
+    }
+
+    public PerformerTier tier() {
+        return tier;
+    }
+
+    @Nullable
+    public String adapter() {
+        return adapter;
+    }
+
+    private boolean inhibit(String why) {
+        INHIBITION.put(host.getUUID(), why);
+        return false;
+    }
+
+    /** Last reason a performer did not (or stopped) playing, for {@code npcs diagnose}. */
+    @Nullable
+    public static String inhibitionOf(UUID host) {
+        return INHIBITION.get(host);
+    }
+
+    public static void forget(UUID host) {
+        INHIBITION.remove(host);
+    }
+
+    /** Whether the host's stored choice is Off (practice). */
+    protected boolean isOff(ServerLevel level) {
+        if (instrumentId == null) return false;
+        BuffTier buffTier = tier == PerformerTier.MOBILE ? BuffTier.MOBILE : BuffTier.STATIONARY;
+        return AuraSelections.get(level.getServer()).get(host.getUUID(), buffTier, instrumentId).mode() == SelectionMode.OFF;
     }
 }

@@ -1,7 +1,7 @@
 package com.crims.effectiveinstruments.compat.mca;
 
-import com.crims.effectiveinstruments.config.EIServerConfig;
 import com.crims.effectiveinstruments.performer.IAuraPerformer;
+import com.crims.effectiveinstruments.performer.NpcPolicy;
 import com.crims.effectiveinstruments.performer.PerformerRegistry;
 import com.crims.effectiveinstruments.performer.PerformerTier;
 import net.minecraft.world.entity.LivingEntity;
@@ -29,10 +29,8 @@ public final class MCAPerformerAdapter implements PerformerRegistry.PerformerAda
 
     @Override public Optional<IAuraPerformer> wrap(LivingEntity e, PerformerTier requested) {
         if (!MCACompat.isAvailable()) return Optional.empty();
-        try {
-            if (!EIServerConfig.NPCS_ENABLED.get()) return Optional.empty();
-        } catch (IllegalStateException ignored) { return Optional.empty(); }
-        if (!MCAReflection.isMcaVillager(e)) return Optional.empty();
+        if (!NpcPolicy.adapterEnabled(MCACompat.MODID)) return Optional.empty();
+        if (!MCAReflection.isMcaVillager(e) || MCAReflection.isHostileMcaVillager(e)) return Optional.empty();
         return Optional.of(new MCAPerformer(e, requested));
     }
 

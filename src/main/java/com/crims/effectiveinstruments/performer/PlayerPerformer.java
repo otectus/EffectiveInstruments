@@ -3,12 +3,15 @@ package com.crims.effectiveinstruments.performer;
 import com.crims.effectiveinstruments.EffectiveInstrumentsMod;
 import com.crims.effectiveinstruments.aura.AuraManager;
 import com.crims.effectiveinstruments.aura.AuraPreset;
+import com.crims.effectiveinstruments.aura.InstrumentSession;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -50,7 +53,40 @@ public final class PlayerPerformer implements IAuraPerformer {
         if (tier == PerformerTier.MOBILE) {
             return MobileInstrumentLookup.find(player);
         }
+        AuraManager.PlayerAuraState state = AuraManager.getState(player.getUUID());
+        InstrumentSession session = state == null ? null : state.getSession();
+        if (session != null) {
+            if (session.isPlaced()) return ItemStack.EMPTY;
+            if (session.hand() != null) return player.getItemInHand(session.hand());
+            for (ItemStack held : player.getHandSlots()) {
+                if (held.isEmpty()) continue;
+                if (session.instrumentId().equals(ForgeRegistries.ITEMS.getKey(held.getItem()))) return held;
+            }
+        }
         return player.getMainHandItem();
+    }
+
+    @Override public InteractionHand instrumentHand() {
+        if (tier == PerformerTier.MOBILE) {
+            ItemStack mobile = MobileInstrumentLookup.find(player);
+            if (!mobile.isEmpty() && mobile == player.getOffhandItem() && mobile != player.getMainHandItem()) {
+                return InteractionHand.OFF_HAND;
+            }
+            return IAuraPerformer.super.instrumentHand();
+        }
+        AuraManager.PlayerAuraState state = AuraManager.getState(player.getUUID());
+        InstrumentSession session = state == null ? null : state.getSession();
+        if (session != null) {
+            if (session.hand() != null) return session.hand();
+            if (!session.isPlaced()) {
+                ItemStack off = player.getOffhandItem();
+                if (!off.isEmpty() && session.instrumentId().equals(ForgeRegistries.ITEMS.getKey(off.getItem()))
+                        && !session.instrumentId().equals(ForgeRegistries.ITEMS.getKey(player.getMainHandItem().getItem()))) {
+                    return InteractionHand.OFF_HAND;
+                }
+            }
+        }
+        return IAuraPerformer.super.instrumentHand();
     }
 
     @Override public Optional<ResourceLocation> selectedAuraId() {

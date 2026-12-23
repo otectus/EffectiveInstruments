@@ -22,7 +22,8 @@ public final class DogInstrumentGoal extends PlayInstrumentGoal {
     @Override
     public boolean canUse() {
         if (DoggyTalentsReflection.isInCombatState(host)) return false;
-        if (!DoggyTalentsReflection.isDocileOrSitting(host)) return false;
+        if (com.crims.effectiveinstruments.performer.NpcPolicy.dogRequireSittingOrDocile()
+                && !DoggyTalentsReflection.isDocileOrSitting(host)) return false;
         return super.canUse();
     }
 }

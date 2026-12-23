@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "displayName": "Wanderer's Anthem",
+  "description": "Quickens stride and lightens step for nearby allies",
+  "color": "B8860B",
+  "enabled": true,
+  "durationTicks": 160,
+  "radius": -1,
+  "sortOrder": 7,
+  "effects": [
+    {
+      "effect": "minecraft:speed",
+      "amplifier": 0
+    },
+    {
+      "effect": "minecraft:jump_boost",
+      "amplifier": 0
+    }
+  ],
+  "icon": "effectiveinstruments:textures/gui/aura_wanderers_anthem.png",
+  "iconSelected": "effectiveinstruments:textures/gui/aura_wanderers_anthem_selected.png",
+  "_provenance": {
+    "generator": "effectiveinstruments",
+    "note": "Shipped default. Untouched gameplay fields let Effective Instruments replace this aura's action in memory with its Iron's Spells catalog spell; edit effects/duration/tiers/polarity/radius to keep your own, or set \"provider\": \"legacy\".",
+    "gameplayFingerprint": "sha256:756d85c9b6ac86f9f9394be8"
+  }
+}
