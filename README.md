@@ -218,6 +218,8 @@ Defaults ship as datapack data (`data/effectiveinstruments/effectiveinstruments/
 
 ## Instrument-Aura Mapping
 
+See the [datapack guide](docs/datapacks.md) to edit or add aura presets, map instruments, and tune durability.
+
 Each instrument maps to a default aura and an allowed list. The shipped mapping lives in the jar at `data/effectiveinstruments/effectiveinstruments/aura/instrument_map/effectiveinstruments.json` (Immersive Melodies: `mobile_instrument_map/`). Layers, lowest first:
 
 1. **Datapacks** — `data/<namespace>/effectiveinstruments/aura/instrument_map/<file>.json`. A row for the same instrument replaces the lower one.
