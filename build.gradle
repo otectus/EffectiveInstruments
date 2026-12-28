@@ -265,7 +265,7 @@ jar {
                 'EI-Baseline-Version'     : published_baseline_version,
                 'EI-Baseline-CurseForge-File': published_baseline_file_id,
                 'EI-Baseline-SHA256'      : published_baseline_sha256,
-                'EI-Network-Protocol'     : '6'
+                'EI-Network-Protocol'     : '7'
         ])
     }
 

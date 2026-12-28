@@ -70,6 +70,11 @@ public final class GoalInstaller {
         HOSTS.remove(id);
     }
 
+    /** Snapshot of known NPC performer host UUIDs (bounded discovery without world entity scans). */
+    public static java.util.Set<UUID> knownHostIds() {
+        return java.util.Set.copyOf(HOSTS.keySet());
+    }
+
     public static void clear() {
         HOSTS.clear();
     }

@@ -88,13 +88,17 @@ public final class MappingTable {
      */
     public Candidate assemble(MappingAssembler.PresetLookup lookup, boolean includeConfig,
                               @Nullable JsonObject worldLayer, MappingAssembler.Report report) {
+        long seed = com.crims.effectiveinstruments.data.WorldPatternSeed.currentSeed();
+        com.crims.effectiveinstruments.melody.ActivationPolicy defPolicy = EIServerConfig.defaultActivationPolicySafe();
+        int defLen = EIServerConfig.defaultGeneratedLengthSafe();
         Map<String, MappingAssembler.Entry> acc = new LinkedHashMap<>();
         for (AuraDataSources.Doc doc : AuraDataSources.documents(datapackKind)) {
             if (doc.json() == null) continue; // unreadable file, reported by the listener
             JsonObject root = AuraDataSources.object(doc);
             String source = "datapack " + doc.label();
             List<MappingAssembler.Row> rows = MappingAssembler.parse(root, source, report);
-            MappingAssembler.apply(acc, rows, source, MappingAssembler.LegacyPolicy.NONE, lookup, tierName(), report);
+            MappingAssembler.apply(acc, rows, source, MappingAssembler.LegacyPolicy.NONE, lookup,
+                    tierName(), seed, defPolicy, defLen, report);
         }
         if (includeConfig) {
             Path file = configFile();
@@ -111,14 +115,15 @@ public final class MappingTable {
                         report.notes.add(source + ": " + (before - rows.size())
                                 + " row(s) equal the shipped default; the datapack mapping applies");
                     }
-                    MappingAssembler.apply(acc, rows, source, legacyPolicy(root), lookup, tierName(), report);
+                    MappingAssembler.apply(acc, rows, source, legacyPolicy(root), lookup,
+                            tierName(), seed, defPolicy, defLen, report);
                 }
             }
         }
         if (worldLayer != null) {
             List<MappingAssembler.Row> rows = MappingAssembler.parse(worldLayer, WorldMappingOverrides.SOURCE_LABEL, report);
             MappingAssembler.apply(acc, rows, WorldMappingOverrides.SOURCE_LABEL, MappingAssembler.LegacyPolicy.NONE,
-                    lookup, tierName(), report);
+                    lookup, tierName(), seed, defPolicy, defLen, report);
         }
         Map<ResourceLocation, MappingAssembler.Entry> out = new LinkedHashMap<>();
         for (Map.Entry<String, MappingAssembler.Entry> e : acc.entrySet()) {
@@ -129,6 +134,7 @@ public final class MappingTable {
 
     /** A row identical to what earlier versions generated for a shipped instrument. */
     private boolean isShippedDefaultRow(MappingAssembler.Row r) {
+        if (r.patternConfig().hasOverrides()) return false;
         Map<String, ShippedMappings.Pair> shipped = tier == BuffTier.MOBILE ? ShippedMappings.mobile() : ShippedMappings.stationary();
         ShippedMappings.Pair p = shipped.get(r.instrument());
         if (p == null || !p.positive().equals(r.defaultId())) return false;
@@ -221,7 +227,9 @@ public final class MappingTable {
             if (!now.source().startsWith("config ")) continue;
             if (base == null) {
                 lines.add(e.getKey() + ": override removed → instrument becomes unmapped");
-            } else if (!base.defaultId().equals(now.defaultId()) || !base.allowed().equals(now.allowed())) {
+            } else if (!base.defaultId().equals(now.defaultId())
+                    || !base.allowed().equals(now.allowed())
+                    || !base.patternConfig().equals(now.patternConfig())) {
                 lines.add(e.getKey() + ": " + now.defaultId() + " " + now.allowed()
                         + " → " + base.defaultId() + " " + base.allowed());
             }

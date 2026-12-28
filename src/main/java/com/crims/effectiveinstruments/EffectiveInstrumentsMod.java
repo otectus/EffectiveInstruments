@@ -73,8 +73,9 @@ public class EffectiveInstrumentsMod {
             if (server != null && server.isSameThread() && change.reason() != AuraRegistry.ChangeReason.BOOT) {
                 EIPacketHandler.sendToAll(SyncAuraCatalogS2CPacket.fromServer());
                 EIPacketHandler.sendToAll(com.crims.effectiveinstruments.network.packet.SyncInstrumentDataS2CPacket.fromServer());
-                // 1.7.0: re-resolve every running choice against the new data (§2.4).
+                // 1.7.0 / 1.8.0: re-resolve every running choice and invalidate stale pattern authorizations.
                 com.crims.effectiveinstruments.aura.AuraManager.reconcileAll(server);
+                com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.reconcileAll(server);
             }
         });
 
@@ -152,6 +153,7 @@ public class EffectiveInstrumentsMod {
         AuraRegistry.clearForServerStop();
         com.crims.effectiveinstruments.data.AuraDataSources.clear();
         com.crims.effectiveinstruments.data.WorldMappingOverrides.unload();
+        com.crims.effectiveinstruments.data.WorldPatternSeed.unload();
     }
 
     private void onServerAboutToStart(final ServerAboutToStartEvent event) {
@@ -160,6 +162,7 @@ public class EffectiveInstrumentsMod {
         // halves). Order matters: refresh the registry's config-derived caches
         // first, then flush InstrumentDurability so the next stack hover picks
         // up the just-loaded DURABILITY_DEFAULT_MAX value.
+        com.crims.effectiveinstruments.data.WorldPatternSeed.load(event.getServer());
         com.crims.effectiveinstruments.data.WorldMappingOverrides.load(event.getServer());
         AuraRegistry.rebuild(AuraRegistry.ChangeReason.CONFIG_RESOLVED);
         InstrumentDurability.invalidateEntryCache();

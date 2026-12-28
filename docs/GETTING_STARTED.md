@@ -1,21 +1,21 @@
 # Getting started
 
-Effective Instruments (`1.7.1`, supporting **Forge `1.20.1`**, **NeoForge `1.21.1`**, and **NeoForge `26.1.2`**) adds a server-authoritative **musical aura system** to supported instrument mods. While you play notes, nearby allies receive beneficial status effects or spells — or, if you switch to an instrument's offensive aura, nearby enemies are afflicted with debuffs or combat spells.
+Effective Instruments (`1.8.0`, supporting **Forge `1.20.1`**, **NeoForge `1.21.1`**, and **NeoForge `26.1.2`**) adds a server-authoritative **musical aura and optional melodic invocation system** to supported instrument mods. While you play notes, nearby allies receive beneficial status effects or spells — or, if you switch to an instrument's offensive aura, nearby enemies are afflicted with debuffs or combat spells.
 
 > [!NOTE]
 > Effective Instruments adds **no standalone craftable items, blocks, entities, or crafting-table recipes** of its own (it registers only the floating `effectiveinstruments:aura_note` particle). Playable instruments come from the optional instrument mods below, and instrument repairs use a vanilla anvil with existing materials.
 
 ## Requirements
 
-Effective Instruments uses network protocol **6**: both client and server must run `1.7.0` / `1.7.1` on the same Minecraft version and loader (`1.6.x` clients cannot join, and vanilla clients cannot join without the mod).
+Effective Instruments `1.8.0` uses network protocol **7**: both client and server must run `1.8.0` on the same Minecraft version and loader (`1.7.x` protocol `6`, `1.6.x`, and vanilla clients are refused at login, while `1.7.x` world saves upgrade seamlessly).
 
 | Dependency | Version | Required? | Side | Purpose |
 |---|---|---|---|---|
 | Minecraft + Loader | Forge `1.20.1` (`47.4.0+`, Java 17) / NeoForge `1.21.1` (`21.1.194+`, Java 21) / NeoForge `26.1.2` (`26.1.2.22-beta+`, Java 25) | Yes | Client & Server | Base game & loader |
-| Genshin Instruments | `5.0+` (`1.20.1` tested `5.0` & `5.2`; `1.21.1` tested `5.1` & `5.2` + Architectury on `5.2`) | Optional (backend) | Client & Server | Stationary screen-based instruments (`7` instruments) |
-| Even More Instruments | `6.0+` (`1.20.1` & `1.21.1`, tested `6.1.4` & `6.2`, requires GI) | Optional (requires GI) | Client & Server | `24` more stationary instruments (`8` core + `16` note-block variants) |
+| Genshin Instruments | `5.0+` on `1.20.1` / `5.1+` on `1.21.1` (tested `5.0`, `5.1`, `5.2`; `5.2+` requires Architectury `9.2+` on `1.20.1` / `13.0+` on `1.21.1`; *not yet released for `26.1.2`*) | Optional (backend) | Client & Server | Stationary screen-based instruments (`7` instruments) |
+| Even More Instruments | `6.0+` on `1.20.1` / `6.1.4+` on `1.21.1` (tested `6.1.4` & `6.2`, requires GI; *not yet released for `26.1.2`*) | Optional (requires GI) | Client & Server | `24` more stationary instruments (`8` core + `16` note-block variants) |
 | Immersive Melodies | `0.6.0+` (tested `0.8.6` on `1.20.1`, `1.21.1`, `26.1.2`) | Optional (backend) | Client & Server | Mobile handheld instruments with autoplay and free-play (`11` instruments) |
-| Iron's Spells 'n Spellbooks | `1.20.1-3.16.x` / `1.21.1-3.16.x` (tested `3.16.4`) | Optional | Client & Server | Turns all `84` shipped auras into `8` native spells and supports summon bards (also requires Iron's Lib `2.4.0`, Curios, GeckoLib, Player Animator) |
+| Iron's Spells 'n Spellbooks | `1.20.1-3.16.x` / `1.21.1-3.16.x` (tested `3.16.4`; *not available on `26.1.2`*) | Optional | Client & Server | Turns all `84` shipped auras into `8` native spells and supports summon bards (also requires Iron's Lib `2.4.0`, Curios, GeckoLib, Player Animator) |
 | NPC & scale mods | See [Compatibility](COMPATIBILITY.md) | Optional | Server (and Client per mod) | Enables autonomous NPC bards (`8` NPC adapters + Pehkui radius scaling) |
 
 > [!IMPORTANT]
@@ -34,6 +34,7 @@ Effective Instruments adds no extra global keybinds that compete with note keys.
 | `Alt + Enter` or `Alt + Space` | Open instrument screen | Confirm the focused choice |
 | `Alt + Page Up` / `Alt + Page Down` | Open instrument screen | Change selector page |
 | `/effectiveinstruments aura` | In chat (any player) | View clickable aura choices or pick `default`, `off`, or `<aura>` without using the GUI |
+| `/effectiveinstruments aura guide` | In chat (any player) | View learnable ordered note patterns and note-domain hints when a server or modpack enables Melodic Aura Invocation |
 | `Sneak + Use` (empty main hand) | Looking at a companion NPC holding an instrument | Cycle companion bard mode: `Automatic` → `Quiet` → `Play a phrase` → `Automatic` |
 
 ## Your first 10 minutes
@@ -50,12 +51,12 @@ Effective Instruments adds no extra global keybinds that compete with note keys.
    - `∅` (**Off (practice)**) lets you play music without casting auras or spells.
    - Green-bordered `▲` tiles are **support (positive)** auras; red-bordered `▼` tiles are **offensive (negative)** auras.
    - Your choice (`Default`, `Off`, or a specific aura) is saved per instrument in the world and restored automatically next time you play.
-5. **Play notes.**
-   - On stationary instruments, the **first qualifying note** (attack of a held note or tap) activates the aura immediately.
-   - On Immersive Melodies instruments, start **autoplay** or play notes in **free-play**. Just opening the melody browser without playing does nothing and costs zero durability.
+5. **Play notes (or an ordered melodic pattern if your pack enabled it).**
+   - By default (`LEGACY_ACTIVITY`), the **first qualifying note** on stationary instruments — or **autoplay / manual free-play** on Immersive Melodies — activates your chosen aura immediately.
+   - If your server or modpack enabled **Melodic Aura Invocation (`1.8.0`)** on an instrument, hover a selector tile (or run `/effectiveinstruments aura guide`) to see its short ~`5`-note sequence (for example `L1 → M3 → M5 → H1 → M5` on a 3×7 grid or `C4 → E4 → G4 → A4 → G4` on Immersive Melodies free-play). Play the notes in **order** at your own pace — **there is no rhythm or tempo grading**! Select `∅` (**Off**) any time to practice freely without triggering magic. On Immersive Melodies, required patterns use **manual free-play notes** (autoplay booleans cannot prove note order).
 6. **Watch the feedback.**
-   - Colored musical note particles (`aura_note`) drift across your aura's radius.
-   - A compact **performance status line** under the selector (and above the hotbar when playing an IM instrument while walking around) tells you whether you are **Waiting for notes**, **Active** (with affected target count), **Practising**, **Suppressed**, or **Broken**.
+   - Colored musical note particles (`aura_note`) drift across your aura's radius once active.
+   - A compact **performance status line** under the selector (and above the hotbar when playing an IM instrument while walking around) tells you whether you are **Waiting for notes**, **Pattern progress (`◆◆◇◇◇ 2/5 · M5` when `FULL`, or `◆◆◇◇◇ 2/5` when `PROGRESS_ONLY`)**, **Manual verified notes required for pattern invocation** (if autoplaying on a pattern-required instrument), **Active** (with affected target count), **Practising**, **Suppressed**, or **Broken**.
 7. **Try offensive mode and duets.** Click the red `▼` tile on your instrument near hostile mobs to debuff them — yourself and your own tamed pets are never harmed. Play a positive aura within `8` blocks of another playing musician (player or NPC) to trigger a cosmetic **duet** chime and connecting note trail.
 8. **Repair when worn.** When durability drops near `0` (you get an action-bar warning at `10%`), repair the instrument on a vanilla anvil using its listed material or by combining two copies of the same instrument. See [Durability and repair](DURABILITY_AND_REPAIR.md).
 

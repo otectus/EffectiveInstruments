@@ -34,11 +34,19 @@ public final class AuraSchema {
     public static final int GENERATED_LEGACY_VERSION = 2;
 
     /**
-     * Version written into the instrument mapping files. Their format did not change
-     * in v3, so they keep declaring v2 for downgrade compatibility; the loaders accept
-     * anything up to {@link #CURRENT_VERSION}.
+     * Version written into generated default instrument mapping files that use no
+     * 1.8.0 pattern fields. Keeping default mapping exports at v2 preserves
+     * downgrade compatibility; loaders accept up to {@link #MAPPING_SUPPORTED_VERSION}.
      */
     public static final int MAPPING_VERSION = 2;
+
+    /**
+     * Highest {@code schemaVersion} accepted in instrument mapping JSON (1.8.0 adds
+     * optional melodic pattern invocation fields: {@code activationPolicy},
+     * {@code unverifiedFallback}, {@code hintVisibility}, {@code latchScope},
+     * {@code noteDomain}, {@code patterns}, and {@code generatePatterns}).
+     */
+    public static final int MAPPING_SUPPORTED_VERSION = 3;
 
     /** JSON field key used in both aura presets and the instrument mapping. */
     public static final String FIELD = "schemaVersion";

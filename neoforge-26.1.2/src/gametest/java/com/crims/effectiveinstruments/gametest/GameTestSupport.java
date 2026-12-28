@@ -55,6 +55,59 @@ final class GameTestSupport {
 
     record TestSpec(String group, String name, int timeoutTicks, Consumer<GameTestHelper> body) {}
 
+    private static final java.lang.reflect.Field ENTITY_MANAGER_FIELD = resolveEntityManagerField();
+
+    private static java.lang.reflect.Field resolveEntityManagerField() {
+        for (java.lang.reflect.Field f : ServerLevel.class.getDeclaredFields()) {
+            if (net.minecraft.world.level.entity.PersistentEntitySectionManager.class.isAssignableFrom(f.getType())) {
+                f.setAccessible(true);
+                return f;
+            }
+        }
+        throw new IllegalStateException("ServerLevel entityManager field not found");
+    }
+
+    private static boolean isArenaEntityTicking(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        return level.isPositionEntityTicking(helper.absolutePos(new BlockPos(0, 2, 0)))
+                && level.isPositionEntityTicking(helper.absolutePos(new BlockPos(16, 2, 0)))
+                && level.isPositionEntityTicking(helper.absolutePos(new BlockPos(0, 2, 16)))
+                && level.isPositionEntityTicking(helper.absolutePos(new BlockPos(16, 2, 16)));
+    }
+
+    /**
+     * Ensure every chunk overlapping the 17x17 arena has completed async EntityStorage
+     * promotion to ENTITY_TICKING before spawning non-player mobs or querying ServerLevel#getEntity(UUID).
+     */
+    static void ensureArenaEntityTicking(GameTestHelper helper) {
+        if (isArenaEntityTicking(helper)) return;
+        ServerLevel level = helper.getLevel();
+        net.minecraft.world.level.entity.PersistentEntitySectionManager<?> entityManager;
+        try {
+            entityManager = (net.minecraft.world.level.entity.PersistentEntitySectionManager<?>) ENTITY_MANAGER_FIELD.get(level);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("Failed to read ServerLevel entityManager", e);
+        }
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (!isArenaEntityTicking(helper)) {
+            if (System.nanoTime() >= deadlineNanos) {
+                throw new IllegalStateException("Arena chunks failed to reach entity-ticking readiness within 5s at "
+                        + helper.absolutePos(BlockPos.ZERO));
+            }
+            boolean didWork = level.getChunkSource().pollTask();
+            level.getChunkSource().tick(() -> true, false);
+            entityManager.tick();
+            if (!didWork && !isArenaEntityTicking(helper)) {
+                try {
+                    Thread.sleep(2L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
     /**
      * One test per environment: environments run cleanly isolated so one test's
      * entities and effects never reach into another test's arena.
@@ -65,6 +118,8 @@ final class GameTestSupport {
             logoutAll();
             SPAWNED.forEach(Entity::discard);
             SPAWNED.clear();
+            com.crims.effectiveinstruments.aura.EffectLedger.clear();
+            ensureArenaEntityTicking(helper);
             body.accept(helper);
         };
         return new TestSpec(group, name, timeoutTicks, wrapped);
@@ -162,6 +217,22 @@ final class GameTestSupport {
         EntityType<?> type = entityType(typeId);
         return helper.getLevel().getEntities((Entity) null, arena(helper),
                 e -> e.getType() == type && !e.isRemoved() && eiOwned(e) == owned);
+    }
+
+    /** Execute each step on its own consecutive server tick, running {@code cleanup} on finish or failure. */
+    static void runTickSteps(GameTestHelper helper, Runnable cleanup, Runnable... steps) {
+        var seq = helper.startSequence();
+        for (Runnable step : steps) {
+            seq = seq.thenExecuteAfter(1, () -> {
+                try {
+                    step.run();
+                } catch (RuntimeException | Error err) {
+                    cleanup.run();
+                    throw err;
+                }
+            });
+        }
+        seq.thenExecute(cleanup).thenSucceed();
     }
 
     private GameTestSupport() {}

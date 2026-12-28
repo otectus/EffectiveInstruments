@@ -71,7 +71,9 @@ final class Genshin52GameTests {
                 GameTestSupport.test("gi52", "offhand_distinct_instrument_tracks_and_wears_offhand_only", 40,
                         Genshin52GameTests::offhandTracksAndWears),
                 GameTestSupport.test("gi52", "close_state_event_stops_session", 40,
-                        Genshin52GameTests::closeStateStopsSession)
+                        Genshin52GameTests::closeStateStopsSession),
+                GameTestSupport.test("gi52", "melodic_pattern_real_gi52_notes_stack_swap_and_emi_noteblock", 80,
+                        Genshin52GameTests::melodicPatternGi52AndEmi)
         ));
         if (ModList.get().isLoaded("evenmoreinstruments")) {
             list.add(GameTestSupport.test("gi52", "emi_accessories_unworn_violin_noteblock_looper_and_placed_blocks", 80,
@@ -332,16 +334,199 @@ final class Genshin52GameTests {
     }
 
     private static NoteSound note(ResourceLocation id) {
-        return new NoteSound(0, id);
+        return note(id, 0);
+    }
+
+    private static NoteSound note(ResourceLocation id, int index) {
+        return new NoteSound(index, id);
     }
 
     private static HeldNoteSound heldNote(ResourceLocation id) {
-        NoteSound s = note(id);
-        return new HeldNoteSound(id, 0, s, s, s, 1.0f, 0.1f, 0.1f, 0.1f, 0.1f, 1.0f);
+        return heldNote(id, 0);
+    }
+
+    private static HeldNoteSound heldNote(ResourceLocation id, int index) {
+        NoteSound s = note(id, index);
+        return new HeldNoteSound(id, index, s, s, s, 1.0f, 0.1f, 0.1f, 0.1f, 0.1f, 1.0f);
     }
 
     private static NoteSoundMetadata meta(BlockPos pos, ResourceLocation id) {
-        return new NoteSoundMetadata(pos, 0, 100, id, Optional.empty());
+        return meta(pos, id, 0);
+    }
+
+    private static NoteSoundMetadata meta(BlockPos pos, ResourceLocation id, int pitch) {
+        return new NoteSoundMetadata(pos, pitch, 100, id, Optional.empty());
+    }
+
+    private static void melodicPatternGi52AndEmi(GameTestHelper h) {
+        ServerPlayer p = player(h, "gi52-melodic", 0, 0);
+        ResourceLocation harpId = new ResourceLocation("evenmoreinstruments", "harp_note_block_instrument");
+        boolean hasEmi = ModList.get().isLoaded("evenmoreinstruments");
+        Runnable cleanup = () -> {
+            InstrumentEntityData.setClosed(p);
+            AuraManager.onInstrumentClose(p);
+            try {
+                com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                        com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, LYRE.toString(), null, "cleanup");
+                com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                        com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, HORN.toString(), null, "cleanup");
+                if (hasEmi) {
+                    com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                            com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, harpId.toString(), null, "cleanup");
+                }
+            } catch (java.io.IOException ignored) {}
+            com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                    com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
+            GameTestSupport.logout(p);
+        };
+        ItemStack lyreA = stack(h, LYRE);
+        ItemStack lyreB = stack(h, LYRE);
+        ItemStack horn = stack(h, HORN);
+        int maxLyre = InstrumentDurability.getMax(lyreA);
+        int[] durMarks = new int[2];
+        InitiatorID iid = new InitiatorID(InitiatorID.Type.ENTITY, String.valueOf(p.getId()));
+        try {
+            com.google.gson.JsonObject lyreRow = new com.google.gson.JsonObject();
+            lyreRow.addProperty("default", "zephyrs_blessing");
+            com.google.gson.JsonArray lyreAllowed = new com.google.gson.JsonArray();
+            lyreAllowed.add("zephyrs_blessing");
+            lyreAllowed.add("zephyrs_wrath");
+            lyreRow.add("allowed", lyreAllowed);
+            lyreRow.addProperty("activationPolicy", "PATTERN_SELECTS_AURA");
+            com.google.gson.JsonObject lyrePats = new com.google.gson.JsonObject();
+            com.google.gson.JsonArray bSeq = new com.google.gson.JsonArray();
+            bSeq.add("L1"); bSeq.add("M1"); bSeq.add("H1");
+            lyrePats.add("zephyrs_blessing", bSeq);
+            com.google.gson.JsonArray wSeq = new com.google.gson.JsonArray();
+            wSeq.add("H7"); wSeq.add("M7"); wSeq.add("L7");
+            lyrePats.add("zephyrs_wrath", wSeq);
+            lyreRow.add("patterns", lyrePats);
+            com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                    com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, LYRE.toString(), lyreRow, "gametest");
+
+            com.google.gson.JsonObject hornRow = new com.google.gson.JsonObject();
+            hornRow.addProperty("default", "moonlit_passage");
+            com.google.gson.JsonArray hornAllowed = new com.google.gson.JsonArray();
+            hornAllowed.add("moonlit_passage");
+            hornRow.add("allowed", hornAllowed);
+            hornRow.addProperty("activationPolicy", "SELECTED_PATTERN");
+            com.google.gson.JsonObject hornPats = new com.google.gson.JsonObject();
+            com.google.gson.JsonArray hSeq = new com.google.gson.JsonArray();
+            hSeq.add("L1"); hSeq.add("H1");
+            hornPats.add("moonlit_passage", hSeq);
+            hornRow.add("patterns", hornPats);
+            com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                    com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, HORN.toString(), hornRow, "gametest");
+
+            if (hasEmi) {
+                com.google.gson.JsonObject harpRow = new com.google.gson.JsonObject();
+                harpRow.addProperty("default", "skyward_zephyr");
+                com.google.gson.JsonArray harpAllowed = new com.google.gson.JsonArray();
+                harpAllowed.add("skyward_zephyr");
+                harpRow.add("allowed", harpAllowed);
+                harpRow.addProperty("activationPolicy", "SELECTED_PATTERN");
+                com.google.gson.JsonObject harpPats = new com.google.gson.JsonObject();
+                com.google.gson.JsonArray nbSeq = new com.google.gson.JsonArray();
+                nbSeq.add("F#3"); nbSeq.add("F#4"); nbSeq.add("F#5");
+                harpPats.add("skyward_zephyr", nbSeq);
+                harpRow.add("patterns", harpPats);
+                com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                        com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, harpId.toString(), harpRow, "gametest");
+            }
+            com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                    com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
+            p.setItemInHand(InteractionHand.MAIN_HAND, lyreA);
+            openHand(p, InteractionHand.MAIN_HAND);
+        } catch (RuntimeException | Error | java.io.IOException e) {
+            cleanup.run();
+            throw new AssertionError("GI 5.2 melodic setup failed", e);
+        }
+
+        GameTestSupport.runTickSteps(h, cleanup,
+                () -> NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 0), meta(p.blockPosition(), LYRE))),
+                () -> {
+                    NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 7), meta(p.blockPosition(), LYRE)));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    h.assertTrue(st != null && st.patternMatchedCount(h.getLevel().getGameTime()) == 2 && st.getActiveAuraId() == null,
+                            "expected 2/3 matched notes on lyreA");
+                    h.assertTrue(InstrumentDurability.getCurrent(lyreA) == maxLyre - 2,
+                            "pending pattern taps should charge base 1 wear each");
+                    // Swap to identical lyreB without closing
+                    p.setItemInHand(InteractionHand.MAIN_HAND, lyreB);
+                },
+                () -> {
+                    NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 14), meta(p.blockPosition(), LYRE)));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    h.assertTrue(st.getActiveAuraId() == null && st.patternMatchedCount(h.getLevel().getGameTime()) == 0,
+                            "swapping identical stacks must invalidate partial pattern progress");
+                },
+                () -> NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 0), meta(p.blockPosition(), LYRE))),
+                () -> NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 7), meta(p.blockPosition(), LYRE))),
+                () -> {
+                    NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 14), meta(p.blockPosition(), LYRE)));
+                    h.assertTrue("zephyrs_blessing".equals(AuraManager.getState(p.getUUID()).getActiveAuraId()),
+                            "L1-M1-H1 on lyreB did not activate zephyrs_blessing");
+                    durMarks[0] = InstrumentDurability.getCurrent(lyreB);
+                },
+                () -> NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 20), meta(p.blockPosition(), LYRE))),
+                () -> {
+                    NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 13), meta(p.blockPosition(), LYRE)));
+                    durMarks[1] = InstrumentDurability.getCurrent(lyreB);
+                },
+                () -> {
+                    NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(LYRE, 6), meta(p.blockPosition(), LYRE)));
+                    h.assertTrue("zephyrs_wrath".equals(AuraManager.getState(p.getUUID()).getActiveAuraId()),
+                            "H7-M7-L7 did not switch to zephyrs_wrath");
+                    h.assertTrue(durMarks[1] < durMarks[0] && InstrumentDurability.getCurrent(lyreB) < durMarks[1],
+                            "winning offensive tap must charge durability once without refunding earlier taps");
+                    closeHand(p, InteractionHand.MAIN_HAND);
+                    p.setItemInHand(InteractionHand.MAIN_HAND, horn);
+                    openHand(p, InteractionHand.MAIN_HAND);
+                },
+                () -> {
+                    HeldNoteSoundPlayedEvent.fire(new HeldNoteSoundPlayedEventArgs(
+                            p, heldNote(HORN, 0), meta(p.blockPosition(), HORN), HeldSoundPhase.ATTACK, iid));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    h.assertTrue(st.patternMatchedCount(h.getLevel().getGameTime()) == 1 && st.getActiveAuraId() == null,
+                            "horn ATTACK L1 should be 1/2");
+                    HeldNoteSoundPlayedEvent.fire(new HeldNoteSoundPlayedEventArgs(
+                            p, heldNote(HORN, 7), meta(p.blockPosition(), HORN), HeldSoundPhase.RELEASE, iid));
+                    h.assertTrue(st.patternMatchedCount(h.getLevel().getGameTime()) == 1 && st.getActiveAuraId() == null,
+                            "horn RELEASE H1 must NEVER advance pattern");
+                },
+                () -> {
+                    HeldNoteSoundPlayedEvent.fire(new HeldNoteSoundPlayedEventArgs(
+                            p, heldNote(HORN, 7), meta(p.blockPosition(), HORN), HeldSoundPhase.ATTACK, iid));
+                    h.assertTrue("moonlit_passage".equals(AuraManager.getState(p.getUUID()).getActiveAuraId()),
+                            "horn ATTACK H1 should complete L1->H1 and activate moonlit_passage");
+                    closeHand(p, InteractionHand.MAIN_HAND);
+                    if (hasEmi) {
+                        p.setItemInHand(InteractionHand.MAIN_HAND, stack(h, harpId));
+                        openHand(p, InteractionHand.MAIN_HAND);
+                    }
+                },
+                () -> {
+                    if (hasEmi) {
+                        NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(harpId, 0), meta(p.blockPosition(), harpId, -12)));
+                    }
+                },
+                () -> {
+                    if (hasEmi) {
+                        NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(harpId, 0), meta(p.blockPosition(), harpId, 0)));
+                        AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                        h.assertTrue(st.patternMatchedCount(h.getLevel().getGameTime()) == 2 && st.getActiveAuraId() == null,
+                                "note-block harp pitch -12 -> 0 should reach 2/3");
+                    }
+                },
+                () -> {
+                    if (hasEmi) {
+                        NoteSoundPlayedEvent.fire(new NoteSoundPlayedEventArgs(p, note(harpId, 0), meta(p.blockPosition(), harpId, 12)));
+                        h.assertTrue("skyward_zephyr".equals(AuraManager.getState(p.getUUID()).getActiveAuraId()),
+                                "note-block harp pitch +12 (F#5) did not complete skyward_zephyr");
+                        closeHand(p, InteractionHand.MAIN_HAND);
+                    }
+                }
+        );
     }
 
     private Genshin52GameTests() {}

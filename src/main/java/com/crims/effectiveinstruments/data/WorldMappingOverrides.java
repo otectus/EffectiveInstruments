@@ -79,14 +79,28 @@ public final class WorldMappingOverrides {
         state = empty();
     }
 
-    /** The tier's rows as a mapping document (schema 2), or {@code null} when there are none. */
+    /** The tier's rows as a mapping document (schema 2, or schema 3 when pattern fields are present), or {@code null} when there are none. */
     @Nullable
     public static JsonObject layer(BuffTier tier) {
         JsonObject rows = state.getAsJsonObject(key(tier));
         if (rows.size() == 0) return null;
         JsonObject doc = rows.deepCopy();
-        doc.addProperty(AuraSchema.FIELD, AuraSchema.MAPPING_VERSION);
+        doc.addProperty(AuraSchema.FIELD, hasPatternFields(rows)
+                ? AuraSchema.MAPPING_SUPPORTED_VERSION
+                : AuraSchema.MAPPING_VERSION);
         return doc;
+    }
+
+    public static boolean hasPatternFields(JsonObject rows) {
+        for (var e : rows.entrySet()) {
+            if (!e.getValue().isJsonObject()) continue;
+            JsonObject o = e.getValue().getAsJsonObject();
+            if (o.has("activationPolicy") || o.has("unverifiedFallback") || o.has("hintVisibility")
+                    || o.has("latchScope") || o.has("noteDomain") || o.has("patterns") || o.has("generatePatterns")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Current row for one instrument, or {@code null}. */

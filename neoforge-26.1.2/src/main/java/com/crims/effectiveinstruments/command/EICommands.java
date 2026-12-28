@@ -203,7 +203,8 @@ public final class EICommands {
                 "Admitted performers: " + com.crims.effectiveinstruments.performer.ai.PerformanceAdmission.admittedCount()
                         + " (caps: chunk " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_CHUNK, 4)
                         + ", owner " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_OWNER, 8)
-                        + ", server " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_SERVER, 256) + ")"
+                        + ", server " + EIServerConfig.safe(EIServerConfig.NPCS_MAX_PERFORMERS_PER_SERVER, 256)
+                        + ") | npcPatternPolicy=" + EIServerConfig.npcPatternPolicySafe()
         ).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal(
                 "Total: " + active.size() + " active adapter(s)."
@@ -382,6 +383,7 @@ public final class EICommands {
         ).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal(
                 "canPerformNow: " + perf.canPerformNow(level)
+                        + " | npcPatternPolicy: " + EIServerConfig.npcPatternPolicySafe()
         ).withStyle(ChatFormatting.GRAY), false);
         SpellDiagnostics.diagnosePerformer(source, perf);
         return 1;
@@ -404,6 +406,17 @@ public final class EICommands {
                         ? "active (" + GenshinInstrumentsCompat.adapterLabel() + ")" : "absent")
                         + " immersive_melodies=" + (ImmersiveMelodiesCompat.isAvailable() ? "active" : "absent")
         ).withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal(
+                "Capabilities: " + com.crims.effectiveinstruments.melody.BackendCapabilityMatrix.summaryLine()
+        ).withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal(
+                "Melodic policy: default=" + EIServerConfig.defaultActivationPolicySafe()
+                        + " fallback=" + EIServerConfig.unverifiedBackendPolicySafe()
+                        + " npc=" + EIServerConfig.npcPatternPolicySafe()
+                        + " hints=" + EIServerConfig.defaultHintVisibilitySafe()
+                        + " resetTicks=" + EIServerConfig.patternInactivityResetTicksSafe()
+                        + " seed=" + com.crims.effectiveinstruments.data.WorldPatternSeed.shortFingerprint()
+        ).withStyle(ChatFormatting.AQUA), false);
         if (!GenshinInstrumentsCompat.isAvailable() && !ImmersiveMelodiesCompat.isAvailable()) {
             source.sendSuccess(() -> Component.literal(
                     "WARNING: no instrument backend installed — gameplay features inactive."
@@ -438,7 +451,19 @@ public final class EICommands {
             source.sendSuccess(() -> Component.literal(
                     "Screen-open flag: " + state.isInstrumentOpen()
                             + " | isActive=" + active + " | affected targets=" + state.getAffectedTargetCount()
+                            + " | sessionGen=#g" + state.getSessionGeneration()
             ).withStyle(ChatFormatting.GRAY), false);
+            var statPat = AuraRegistry.resolvedPatterns(com.crims.effectiveinstruments.aura.BuffTier.STATIONARY,
+                    state.getCurrentInstrumentId());
+            if (statPat.requiresPattern()) {
+                source.sendSuccess(() -> Component.literal(
+                        "Stationary pattern: policy=" + statPat.policy()
+                                + " domain=" + statPat.domain().id()
+                                + " authorized=" + (state.getPatternAuthorizedAuraId() == null ? "(none)" : state.getPatternAuthorizedAuraId())
+                                + " progress=" + state.patternMatchedCount(now) + "/" + state.patternExpectedLength(now)
+                                + " unverifiedBlocked=" + state.isUnverifiedBlocked()
+                ).withStyle(ChatFormatting.AQUA), false);
+            }
         }
 
         source.sendSuccess(() -> Component.literal(
@@ -562,9 +587,13 @@ public final class EICommands {
 
         ImmersiveMelodiesAuraHandler.MobileStateView mobile =
                 ImmersiveMelodiesAuraHandler.getView(player.getUUID());
+        ImmersiveMelodiesAuraHandler.Status mobStatus = ImmersiveMelodiesAuraHandler.status(player.getUUID(), player.level().getGameTime());
         source.sendSuccess(() -> Component.literal(
                 "Active mobile aura: " + (mobile == null ? "(none)" : mobile.auraId())
                         + " targets=" + (mobile == null ? 0 : mobile.affectedTargetCount())
+                        + (mobStatus != null ? " sessionGen=#g" + mobStatus.sessionGeneration()
+                                + " progress=" + mobStatus.patternMatchedNotes() + "/" + mobStatus.patternExpectedLength()
+                                + " unverifiedBlocked=" + mobStatus.unverifiedBlocked() : "")
         ).withStyle(ChatFormatting.GRAY), false);
     }
 
@@ -687,14 +716,31 @@ public final class EICommands {
 
         // Stationary block
         if (state != null) {
+            long now = player.level().getGameTime();
+            var patCfg = AuraRegistry.resolvedPatterns(com.crims.effectiveinstruments.aura.BuffTier.STATIONARY,
+                    state.getCurrentInstrumentId());
+            var cap = com.crims.effectiveinstruments.melody.BackendCapabilityMatrix.capabilityOf(
+                    com.crims.effectiveinstruments.melody.BackendCapabilityMatrix.PathKind.STATIONARY_MANUAL_GI);
             source.sendSuccess(
                     () -> Component.translatable("command.effectiveinstruments.status.aura",
-                            state.getSelectedAura() != null ? state.getSelectedAura().id() : "none"),
+                            state.getSelectedAura() != null ? state.getSelectedAura().id()
+                                    : (state.getDisplayedChoiceAuraId() != null
+                                            ? state.getDisplayedChoiceAuraId() + " (pending pattern)" : "none")),
                     false);
             source.sendSuccess(
                     () -> Component.translatable("command.effectiveinstruments.status.instrument",
                             state.getCurrentInstrumentId() != null ? state.getCurrentInstrumentId().toString() : "none"),
                     false);
+            source.sendSuccess(
+                    () -> Component.translatable("command.effectiveinstruments.status.policy",
+                            patCfg.policy().name(), cap.name(), state.getSessionGeneration()),
+                    false);
+            if (patCfg.requiresPattern() && patCfg.hintVisibility().showsStepProgress()) {
+                source.sendSuccess(
+                        () -> Component.translatable("command.effectiveinstruments.status.pattern_progress",
+                                state.patternMatchedCount(now), state.patternExpectedLength(now)),
+                        false);
+            }
             source.sendSuccess(
                     () -> Component.translatable("command.effectiveinstruments.status.active",
                             state.isInstrumentOpen() ? "yes" : "no"),

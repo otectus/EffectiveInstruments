@@ -198,7 +198,7 @@ jar {
                 'Implementation-Title'  : project.name,
                 'Implementation-Version': mod_version,
                 'Implementation-Vendor' : mod_authors,
-                'EI-Network-Protocol'   : '6'
+                'EI-Network-Protocol'   : '7'
         ])
     }
 }

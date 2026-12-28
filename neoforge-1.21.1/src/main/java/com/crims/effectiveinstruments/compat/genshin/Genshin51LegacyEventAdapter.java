@@ -31,6 +31,10 @@ final class Genshin51LegacyEventAdapter {
     private static Method noteIsByPlayer;
     private static Method noteEntityInfo;
     private static Method noteSoundMeta;
+    private static Method noteSound;
+
+    private static Field noteSoundIndexField;
+    private static Method heldSoundIndexMethod;
 
     private static Field infoEntity;
     private static Field infoHand;
@@ -39,6 +43,12 @@ final class Genshin51LegacyEventAdapter {
 
     private static Method metaInstrumentId;
     private static Method metaPos;
+    private static Method metaPitch;
+    private static Method metaNoteIdentifier;
+
+    private static Class<?> gridIdClass;
+    private static Field gridIdRow;
+    private static Field gridIdColumn;
 
     private static Field heldPhaseField;
     private static Object phaseReleaseValue;
@@ -67,6 +77,12 @@ final class Genshin51LegacyEventAdapter {
         noteIsByPlayer = basePlayed.getMethod("isByPlayer");
         noteEntityInfo = basePlayed.getMethod("entityInfo");
         noteSoundMeta = basePlayed.getMethod("soundMeta");
+        noteSound = basePlayed.getMethod("sound");
+
+        Class<?> noteSoundCls = Class.forName("com.cstav.genshinstrument.sound.NoteSound", true, cl);
+        noteSoundIndexField = noteSoundCls.getField("index");
+        Class<?> heldSoundCls = Class.forName("com.cstav.genshinstrument.sound.held.HeldNoteSound", true, cl);
+        heldSoundIndexMethod = heldSoundCls.getMethod("index");
 
         Class<?> infoCls = Class.forName("com.cstav.genshinstrument.event.InstrumentPlayedEvent$EntityInfo", true, cl);
         infoEntity = infoCls.getField("entity");
@@ -77,6 +93,12 @@ final class Genshin51LegacyEventAdapter {
         Class<?> metaCls = Class.forName("com.cstav.genshinstrument.networking.packet.instrument.NoteSoundMetadata", true, cl);
         metaInstrumentId = metaCls.getMethod("instrumentId");
         metaPos = metaCls.getMethod("pos");
+        metaPitch = metaCls.getMethod("pitch");
+        metaNoteIdentifier = metaCls.getMethod("noteIdentifier");
+
+        gridIdClass = Class.forName("com.cstav.genshinstrument.networking.buttonidentifier.NoteGridButtonIdentifier", true, cl);
+        gridIdRow = gridIdClass.getField("row");
+        gridIdColumn = gridIdClass.getField("column");
 
         heldPhaseField = heldCls.getField("phase");
         Class<?> phaseEnum = Class.forName("com.cstav.genshinstrument.networking.packet.instrument.util.HeldSoundPhase", true, cl);
@@ -91,7 +113,7 @@ final class Genshin51LegacyEventAdapter {
         openHand = openCls.getField("hand");
 
         NeoForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, noteCls,
-                e -> onPlayed(e, StationaryInstrumentNoteService.NotePhase.TAP));
+                e -> onPlayed(e, false, StationaryInstrumentNoteService.NotePhase.TAP));
         NeoForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, heldCls,
                 e -> {
                     StationaryInstrumentNoteService.NotePhase phase = StationaryInstrumentNoteService.NotePhase.ATTACK;
@@ -100,7 +122,7 @@ final class Genshin51LegacyEventAdapter {
                             phase = StationaryInstrumentNoteService.NotePhase.RELEASE;
                         }
                     } catch (Throwable ignored) {}
-                    onPlayed(e, phase);
+                    onPlayed(e, true, phase);
                 });
         NeoForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, openCls,
                 Genshin51LegacyEventAdapter::onOpenChanged);
@@ -115,7 +137,7 @@ final class Genshin51LegacyEventAdapter {
     }
 
     @SuppressWarnings("unchecked")
-    private static void onPlayed(Event event, StationaryInstrumentNoteService.NotePhase phase) {
+    private static void onPlayed(Event event, boolean heldEvent, StationaryInstrumentNoteService.NotePhase phase) {
         try {
             Level level = (Level) noteLevel.invoke(event);
             boolean byPlayer = (Boolean) noteIsByPlayer.invoke(event);
@@ -128,13 +150,33 @@ final class Genshin51LegacyEventAdapter {
             boolean isBlock = (Boolean) infoIsBlockInstrument.invoke(info);
             boolean isNotInstr = (Boolean) infoIsNotInstrument.invoke(info);
 
+            Object soundObj = noteSound.invoke(event);
+            int soundIndex = -1;
+            if (soundObj != null) {
+                soundIndex = heldEvent
+                        ? (Integer) heldSoundIndexMethod.invoke(soundObj)
+                        : noteSoundIndexField.getInt(soundObj);
+            }
+
             Object meta = noteSoundMeta.invoke(event);
             ResourceLocation instrId = meta != null ? (ResourceLocation) metaInstrumentId.invoke(meta) : null;
             BlockPos posFromMeta = meta != null ? (BlockPos) metaPos.invoke(meta) : null;
+            int pitch = meta != null ? (Integer) metaPitch.invoke(meta) : 0;
+            int gridRow = -1;
+            int gridCol = -1;
+            if (meta != null) {
+                Optional<?> idOpt = (Optional<?>) metaNoteIdentifier.invoke(meta);
+                if (idOpt != null && idOpt.isPresent() && gridIdClass.isInstance(idOpt.get())) {
+                    Object gid = idOpt.get();
+                    gridRow = gridIdRow.getInt(gid);
+                    gridCol = gridIdColumn.getInt(gid);
+                }
+            }
             BlockPos openPos = (isBlock && entity instanceof Player p) ? (BlockPos) getOpenBlockPos.invoke(null, p) : null;
 
             boolean cancel = GenshinNoteBridge.onNotePlayed(
-                    level, byPlayer, entity, instrId, hand, isBlock, isNotInstr, openPos, posFromMeta, phase);
+                    level, byPlayer, entity, instrId, hand, isBlock, isNotInstr, openPos, posFromMeta,
+                    phase, soundIndex, pitch, gridRow, gridCol);
             if (cancel && phase != StationaryInstrumentNoteService.NotePhase.RELEASE
                     && event instanceof ICancellableEvent cancellable) {
                 cancellable.setCanceled(true);

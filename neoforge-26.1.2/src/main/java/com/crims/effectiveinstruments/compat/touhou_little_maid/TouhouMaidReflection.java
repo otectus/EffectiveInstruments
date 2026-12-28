@@ -4,65 +4,46 @@ import com.crims.effectiveinstruments.EffectiveInstrumentsMod;
 import net.minecraft.world.entity.LivingEntity;
 
 import javax.annotation.Nullable;
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
+import java.util.Locale;
 
 /**
- * Touhou Little Maid reflection helper. The maid class is
- * {@code com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid}
- * which {@code extends TamableAnimal implements CrossbowAttackMob, IMaid}
- * (verified against the 1.20 branch).
- *
- * <p>The maid runs a Brain alongside her goalSelector — the task system uses
- * the Brain, but goalSelector still ticks. Goal injection works the same as
- * Phase 3 adapters; combat veto reads the current task via reflection on
- * {@code getTask()} and compares the task's {@code getUid()} against the
- * canonical "combat" / "attack" identifiers.
- *
- * <p>Owner UUID is read via vanilla {@code TamableAnimal.getOwnerUUID} —
- * the global {@link com.crims.effectiveinstruments.performer.OwnerResolver}
- * short-circuit catches this case, no provider needed.
+ * Touhou Little Maid reflection helper. Uses plain {@link Class#forName} and
+ * {@link Method#invoke} (no {@code MethodHandles.Lookup}) for cross-classloader
+ * safety.
  */
 final class TouhouMaidReflection {
 
     static final String ENTITY_MAID_FQN = "com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid";
     static final String IMAID_TASK_FQN  = "com.github.tartaricacid.touhoulittlemaid.api.task.IMaidTask";
 
-    private static final MethodHandles.Lookup LOOKUP = MethodHandles.publicLookup();
-
     @Nullable private static volatile Class<?> maidClass;
-    @Nullable private static volatile Class<?> taskInterface;
-    @Nullable private static volatile MethodHandle getTaskMH;
-    @Nullable private static volatile MethodHandle taskGetUidMH;
+    @Nullable private static volatile Method getTaskMethod;
+    @Nullable private static volatile Method taskGetUidMethod;
     private static volatile boolean resolved = false;
 
     static synchronized boolean tryResolve() {
         if (resolved) return maidClass != null;
         resolved = true;
+        ClassLoader cl = TouhouMaidReflection.class.getClassLoader();
         try {
-            maidClass = Class.forName(ENTITY_MAID_FQN);
-        } catch (ClassNotFoundException e) {
+            maidClass = Class.forName(ENTITY_MAID_FQN, false, cl);
+        } catch (ClassNotFoundException | LinkageError e) {
+            maidClass = null;
             return false;
         }
+        getTaskMethod = findNoArgMethod(maidClass, "getTask");
         try {
-            taskInterface = Class.forName(IMAID_TASK_FQN);
-        } catch (ClassNotFoundException e) {
-            taskInterface = null;
-        }
-        getTaskMH = unreflect("getTask", Object.class, maidClass);
-        if (taskInterface != null) {
-            try {
-                java.lang.reflect.Method m = taskInterface.getMethod("getUid");
-                m.setAccessible(true);
-                taskGetUidMH = LOOKUP.unreflect(m).asType(MethodType.methodType(Object.class, Object.class));
-            } catch (NoSuchMethodException | IllegalAccessException e) {
-                taskGetUidMH = null;
-            }
+            Class<?> taskInterface = Class.forName(IMAID_TASK_FQN, false, cl);
+            Method m = taskInterface.getMethod("getUid");
+            m.setAccessible(true);
+            taskGetUidMethod = m;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            taskGetUidMethod = null;
         }
         EffectiveInstrumentsMod.LOGGER.info(
                 "EI Touhou Little Maid adapter resolved: getTask={} taskGetUid={}",
-                getTaskMH != null, taskGetUidMH != null);
+                getTaskMethod != null, taskGetUidMethod != null);
         return true;
     }
 
@@ -70,18 +51,19 @@ final class TouhouMaidReflection {
         return maidClass != null && maidClass.isInstance(e);
     }
 
-    /** Combat-state veto. Same shape as Phase 3 adapters plus a task-id check. */
+    /** Combat-state veto. */
     static boolean isInCombatState(LivingEntity maid) {
-        if (maid.getLastHurtByMob() != null) return true;
+        LivingEntity hurtBy = maid.getLastHurtByMob();
+        if (hurtBy != null && hurtBy.isAlive() && maid.tickCount - maid.getLastHurtByMobTimestamp() < 100) {
+            return true;
+        }
         if (maid instanceof net.minecraft.world.entity.Mob mob) {
-            if (mob.getTarget() != null) return true;
+            if (mob.getTarget() != null && mob.getTarget().isAlive()) return true;
             if (mob.isAggressive()) return true;
         }
-        // Task-id veto: if the maid's current task UID contains "attack" or
-        // "combat" we treat it as combat-mode and skip performance.
         String taskId = readTaskUid(maid);
         if (taskId != null) {
-            String lower = taskId.toLowerCase();
+            String lower = taskId.toLowerCase(Locale.ROOT);
             if (lower.contains("attack") || lower.contains("combat") || lower.contains("guard")) {
                 return true;
             }
@@ -91,11 +73,13 @@ final class TouhouMaidReflection {
 
     @Nullable
     private static String readTaskUid(LivingEntity maid) {
-        if (getTaskMH == null || taskGetUidMH == null) return null;
+        Method getTask = getTaskMethod;
+        Method getUid = taskGetUidMethod;
+        if (getTask == null || getUid == null) return null;
         try {
-            Object task = getTaskMH.invoke(maid);
+            Object task = getTask.invoke(maid);
             if (task == null) return null;
-            Object uid = taskGetUidMH.invoke(task);
+            Object uid = getUid.invoke(task);
             return uid == null ? null : uid.toString();
         } catch (Throwable t) {
             return null;
@@ -103,20 +87,16 @@ final class TouhouMaidReflection {
     }
 
     @Nullable
-    private static MethodHandle unreflect(String name, Class<?> returnType, Class<?> declaringClass) {
+    private static Method findNoArgMethod(Class<?> declaringClass, String name) {
         Class<?> c = declaringClass;
         while (c != null && c != Object.class) {
             try {
-                java.lang.reflect.Method m = c.getDeclaredMethod(name);
-                if (!returnType.isAssignableFrom(m.getReturnType())) {
-                    c = c.getSuperclass();
-                    continue;
-                }
+                Method m = c.getDeclaredMethod(name);
                 m.setAccessible(true);
-                return LOOKUP.unreflect(m).asType(MethodType.methodType(returnType, LivingEntity.class));
+                return m;
             } catch (NoSuchMethodException nsme) {
                 c = c.getSuperclass();
-            } catch (IllegalAccessException iae) {
+            } catch (SecurityException se) {
                 return null;
             }
         }

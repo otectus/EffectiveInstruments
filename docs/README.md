@@ -21,5 +21,6 @@ Read these roughly in order the first time; each page stands on its own afterwar
 |---|---|
 | [Commands](COMMANDS.md) | Every `/effectiveinstruments` command, subcommand, argument, and permission level |
 | [Configuration](CONFIGURATION.md) | Complete reference for `server.toml`, `client.toml`, `defaultconfigs/`, and JSON override files |
-| [Compatibility](COMPATIBILITY.md) | Instrument backends, Iron's Spells version gating, NPC mod adapters, multiplayer sync, and client/server rules |
-| [Pack authors](PACK_AUTHORS.md) | Datapack folders, aura JSON schema v3, mapping schema v2, durability overrides, entity tags, and third-party API |
+| [Compatibility](COMPATIBILITY.md) | Instrument backends, 1.8.0 note-identity capability matrix, Iron's Spells version gating, NPC mod adapters, multiplayer protocol 7 sync, and client/server rules |
+| [Pack authors](PACK_AUTHORS.md) | Datapack folders, aura JSON schema v3, mapping schema v2/v3 (melodic pattern invocation), durability overrides, entity tags, and third-party API |
+| [Datapack walkthrough](datapacks.md) | Step-by-step tutorial for building, testing, and troubleshooting a custom Effective Instruments datapack |

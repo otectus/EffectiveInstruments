@@ -8,6 +8,12 @@ import com.crims.effectiveinstruments.aura.InstrumentAuraMapping;
 import com.crims.effectiveinstruments.aura.MobileInstrumentAuraMapping;
 import com.crims.effectiveinstruments.aura.Polarity;
 import com.crims.effectiveinstruments.client.ClientAuraCatalog;
+import com.crims.effectiveinstruments.config.EIServerConfig;
+import com.crims.effectiveinstruments.melody.ActivationPolicy;
+import com.crims.effectiveinstruments.melody.HintVisibility;
+import com.crims.effectiveinstruments.melody.NoteDomain;
+import com.crims.effectiveinstruments.melody.PatternGenerator;
+import com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns;
 import com.crims.effectiveinstruments.spell.CatalogResolver;
 import com.crims.effectiveinstruments.spell.ProviderStatus;
 import com.crims.effectiveinstruments.spell.ResolvedAuraCatalog;
@@ -32,15 +38,14 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Server → client: the server-resolved aura catalog — what every aura actually
- * does on this server (legacy effects or which native spell), its presentation,
- * availability, native timing, and the instrument allow-lists. The client UI is
- * driven by this, never by its local config files, so a client's own mod list or
- * edited JSON cannot change what the server executes or displays.
+ * Server -> client (protocol 7, 1.8.0): the server-resolved aura catalog, spell
+ * resolution, instrument allow-lists, and visibility-filtered melodic invocation
+ * pattern metadata.
  *
- * <p>Sent on login and after every registry publish (reload, provider refresh).
- * Every count and string is bounded on decode; a violation throws
+ * <p>Every count and string is bounded on decode; a violation throws
  * {@link DecoderException} rather than allocating attacker-controlled sizes.
+ * When {@link HintVisibility} is {@code PROGRESS_ONLY} or {@code HIDDEN}, note
+ * tokens are omitted before encoding (and world pattern seeds are never included).
  */
 public class SyncAuraCatalogS2CPacket {
 
@@ -48,6 +53,9 @@ public class SyncAuraCatalogS2CPacket {
     static final int MAX_MAPPINGS = 512;
     static final int MAX_ALLOWED = 64;
     static final int MAX_EFFECTS = 16;
+    static final int MAX_PATTERNS = PatternGenerator.MAX_PATTERNS_PER_INSTRUMENT;
+    static final int MAX_PATTERN_NOTES = PatternGenerator.MAX_LENGTH;
+    static final int MAX_NOTE_TOKEN = NoteDomain.MAX_TOKEN_LENGTH;
     static final int MAX_ID = 64;
     static final int MAX_KEY = 128;
 
@@ -71,8 +79,40 @@ public class SyncAuraCatalogS2CPacket {
                             int kind, int availability, @Nullable ResourceLocation actionSpellId, int actionLevel,
                             @Nullable SpellView spell, List<EffectView> effects) {}
 
-    /** One instrument allow-list. */
-    public record MappingView(ResourceLocation instrumentId, String defaultAuraId, List<String> allowed) {}
+    /**
+     * 1.8.0: visibility-filtered pattern view for one allowed aura on an instrument.
+     * {@code notes} is non-empty only when {@code HintVisibility == FULL}; {@code length}
+     * is {@code 0} when {@code HintVisibility == HIDDEN}.
+     */
+    public record PatternView(String auraId, int length, List<String> notes) {
+        public PatternView {
+            notes = notes == null ? List.of() : List.copyOf(notes);
+        }
+    }
+
+    /** One instrument allow-list and its 1.8.0 melodic invocation view. */
+    public record MappingView(
+            ResourceLocation instrumentId,
+            String defaultAuraId,
+            List<String> allowed,
+            ActivationPolicy policy,
+            HintVisibility hintVisibility,
+            String domainId,
+            List<PatternView> patterns
+    ) {
+        public MappingView(ResourceLocation instrumentId, String defaultAuraId, List<String> allowed) {
+            this(instrumentId, defaultAuraId, allowed, ActivationPolicy.LEGACY_ACTIVITY, HintVisibility.FULL,
+                    NoteDomain.forInstrument(instrumentId.toString(), BuffTier.STATIONARY).id(), List.of());
+        }
+
+        public MappingView {
+            allowed = List.copyOf(allowed);
+            policy = policy == null ? ActivationPolicy.LEGACY_ACTIVITY : policy;
+            hintVisibility = hintVisibility == null ? HintVisibility.FULL : hintVisibility;
+            domainId = domainId == null ? NoteDomain.CUSTOM.id() : domainId;
+            patterns = patterns == null ? List.of() : List.copyOf(patterns);
+        }
+    }
 
     private final long revision;
     private final SpellProviderMode mode;
@@ -81,6 +121,8 @@ public class SyncAuraCatalogS2CPacket {
     private final boolean providerAvailable;
     private final String providerVersion;
     private final String providerReasonKey;
+    private final ActivationPolicy defaultActivationPolicy;
+    private final HintVisibility defaultHintVisibility;
     private final List<EntryView> entries;
     private final List<MappingView> stationary;
     private final List<MappingView> mobile;
@@ -89,6 +131,18 @@ public class SyncAuraCatalogS2CPacket {
                                     boolean providerInstalled, boolean providerAvailable, String providerVersion,
                                     String providerReasonKey, List<EntryView> entries,
                                     List<MappingView> stationary, List<MappingView> mobile) {
+        this(revision, mode, resourceMode, providerInstalled, providerAvailable, providerVersion,
+                providerReasonKey, ActivationPolicy.LEGACY_ACTIVITY, HintVisibility.FULL,
+                entries, stationary, mobile);
+    }
+
+    public SyncAuraCatalogS2CPacket(long revision, SpellProviderMode mode, SpellResourceMode resourceMode,
+                                    boolean providerInstalled, boolean providerAvailable, String providerVersion,
+                                    String providerReasonKey,
+                                    ActivationPolicy defaultActivationPolicy,
+                                    HintVisibility defaultHintVisibility,
+                                    List<EntryView> entries,
+                                    List<MappingView> stationary, List<MappingView> mobile) {
         this.revision = revision;
         this.mode = mode;
         this.resourceMode = resourceMode;
@@ -96,6 +150,10 @@ public class SyncAuraCatalogS2CPacket {
         this.providerAvailable = providerAvailable;
         this.providerVersion = providerVersion == null ? "" : providerVersion;
         this.providerReasonKey = providerReasonKey == null ? "" : providerReasonKey;
+        this.defaultActivationPolicy = defaultActivationPolicy == null
+                ? ActivationPolicy.LEGACY_ACTIVITY : defaultActivationPolicy;
+        this.defaultHintVisibility = defaultHintVisibility == null
+                ? HintVisibility.FULL : defaultHintVisibility;
         this.entries = List.copyOf(entries);
         this.stationary = List.copyOf(stationary);
         this.mobile = List.copyOf(mobile);
@@ -108,6 +166,8 @@ public class SyncAuraCatalogS2CPacket {
     public boolean providerAvailable() { return providerAvailable; }
     public String providerVersion() { return providerVersion; }
     public String providerReasonKey() { return providerReasonKey; }
+    public ActivationPolicy defaultActivationPolicy() { return defaultActivationPolicy; }
+    public HintVisibility defaultHintVisibility() { return defaultHintVisibility; }
     public List<EntryView> entries() { return entries; }
     public List<MappingView> stationary() { return stationary; }
     public List<MappingView> mobile() { return mobile; }
@@ -147,18 +207,56 @@ public class SyncAuraCatalogS2CPacket {
         List<MappingView> stationary = new ArrayList<>();
         for (Map.Entry<ResourceLocation, InstrumentAuraMapping.InstrumentAuraConfig> e : InstrumentAuraMapping.all().entrySet()) {
             if (stationary.size() >= MAX_MAPPINGS) break;
-            stationary.add(new MappingView(e.getKey(), e.getValue().defaultAuraId(),
-                    bounded(e.getValue().allowedAuraIds())));
+            stationary.add(buildMappingView(BuffTier.STATIONARY, e.getKey(),
+                    e.getValue().defaultAuraId(), e.getValue().allowedAuraIds()));
         }
         List<MappingView> mobile = new ArrayList<>();
         for (Map.Entry<ResourceLocation, MobileInstrumentAuraMapping.MobileAuraConfig> e : MobileInstrumentAuraMapping.all().entrySet()) {
             if (mobile.size() >= MAX_MAPPINGS) break;
-            mobile.add(new MappingView(e.getKey(), e.getValue().defaultAuraId(),
-                    bounded(e.getValue().allowedAuraIds())));
+            mobile.add(buildMappingView(BuffTier.MOBILE, e.getKey(),
+                    e.getValue().defaultAuraId(), e.getValue().allowedAuraIds()));
         }
-        return new SyncAuraCatalogS2CPacket(AuraRegistry.revision(), catalog.mode(), catalog.resourceMode(),
-                status.installed(), status.available(), status.version(), status.reasonKey(),
-                entries, stationary, mobile);
+        return new SyncAuraCatalogS2CPacket(
+                AuraRegistry.revision(),
+                catalog.mode(),
+                catalog.resourceMode(),
+                status.installed(),
+                status.available(),
+                status.version(),
+                status.reasonKey(),
+                EIServerConfig.defaultActivationPolicySafe(),
+                EIServerConfig.defaultHintVisibilitySafe(),
+                entries,
+                stationary,
+                mobile
+        );
+    }
+
+    private static MappingView buildMappingView(BuffTier tier, ResourceLocation instrumentId,
+                                                String defaultAuraId, List<String> allowedIds) {
+        ResolvedInstrumentPatterns res = AuraRegistry.resolvedPatterns(tier, instrumentId);
+        List<PatternView> pViews = new ArrayList<>();
+        if (res.requiresPattern()) {
+            HintVisibility vis = res.hintVisibility();
+            for (Map.Entry<String, List<String>> pe : res.allPatterns().entrySet()) {
+                if (pViews.size() >= MAX_PATTERNS) break;
+                List<String> seq = pe.getValue();
+                int len = vis == HintVisibility.HIDDEN ? 0 : Math.min(MAX_PATTERN_NOTES, seq.size());
+                List<String> notes = vis.transmitsNoteTokens()
+                        ? (seq.size() > MAX_PATTERN_NOTES ? seq.subList(0, MAX_PATTERN_NOTES) : seq)
+                        : List.of();
+                pViews.add(new PatternView(pe.getKey(), len, notes));
+            }
+        }
+        return new MappingView(
+                instrumentId,
+                defaultAuraId,
+                bounded(allowedIds),
+                res.policy(),
+                res.hintVisibility(),
+                res.domain().id(),
+                pViews
+        );
     }
 
     private static List<String> bounded(List<String> ids) {
@@ -175,6 +273,8 @@ public class SyncAuraCatalogS2CPacket {
         buf.writeBoolean(msg.providerAvailable);
         buf.writeUtf(msg.providerVersion, MAX_ID);
         buf.writeUtf(msg.providerReasonKey, MAX_KEY);
+        buf.writeByte(msg.defaultActivationPolicy.ordinal());
+        buf.writeByte(msg.defaultHintVisibility.ordinal());
         buf.writeVarInt(msg.entries.size());
         for (EntryView e : msg.entries) {
             buf.writeUtf(e.id(), MAX_ID);
@@ -224,6 +324,8 @@ public class SyncAuraCatalogS2CPacket {
         boolean available = buf.readBoolean();
         String version = buf.readUtf(MAX_ID);
         String reasonKey = buf.readUtf(MAX_KEY);
+        ActivationPolicy defPolicy = enumOf(ActivationPolicy.values(), buf.readByte());
+        HintVisibility defHints = enumOf(HintVisibility.values(), buf.readByte());
         int n = boundedCount(buf.readVarInt(), MAX_ENTRIES, "entries");
         List<EntryView> entries = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
@@ -259,7 +361,7 @@ public class SyncAuraCatalogS2CPacket {
         List<MappingView> stationary = readMappings(buf);
         List<MappingView> mobile = readMappings(buf);
         return new SyncAuraCatalogS2CPacket(revision, mode, resourceMode, installed, available, version, reasonKey,
-                entries, stationary, mobile);
+                defPolicy, defHints, entries, stationary, mobile);
     }
 
     public static void handle(SyncAuraCatalogS2CPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
@@ -275,6 +377,18 @@ public class SyncAuraCatalogS2CPacket {
             buf.writeUtf(m.defaultAuraId(), MAX_ID);
             buf.writeVarInt(m.allowed().size());
             for (String id : m.allowed()) buf.writeUtf(id, MAX_ID);
+            buf.writeByte(m.policy().ordinal());
+            buf.writeByte(m.hintVisibility().ordinal());
+            buf.writeUtf(m.domainId(), MAX_ID);
+            buf.writeVarInt(m.patterns().size());
+            for (PatternView pv : m.patterns()) {
+                buf.writeUtf(pv.auraId(), MAX_ID);
+                buf.writeVarInt(pv.length());
+                buf.writeVarInt(pv.notes().size());
+                for (String tok : pv.notes()) {
+                    buf.writeUtf(tok, MAX_NOTE_TOKEN);
+                }
+            }
         }
     }
 
@@ -287,7 +401,20 @@ public class SyncAuraCatalogS2CPacket {
             int na = boundedCount(buf.readVarInt(), MAX_ALLOWED, "allowed");
             List<String> allowed = new ArrayList<>(na);
             for (int j = 0; j < na; j++) allowed.add(buf.readUtf(MAX_ID));
-            out.add(new MappingView(instrument, def, allowed));
+            ActivationPolicy pol = enumOf(ActivationPolicy.values(), buf.readByte());
+            HintVisibility vis = enumOf(HintVisibility.values(), buf.readByte());
+            String domainId = buf.readUtf(MAX_ID);
+            int np = boundedCount(buf.readVarInt(), MAX_PATTERNS, "patterns");
+            List<PatternView> patterns = new ArrayList<>(np);
+            for (int j = 0; j < np; j++) {
+                String auraId = buf.readUtf(MAX_ID);
+                int len = boundedCount(buf.readVarInt(), MAX_PATTERN_NOTES, "patternLength");
+                int nn = boundedCount(buf.readVarInt(), MAX_PATTERN_NOTES, "patternNotes");
+                List<String> notes = new ArrayList<>(nn);
+                for (int k = 0; k < nn; k++) notes.add(buf.readUtf(MAX_NOTE_TOKEN));
+                patterns.add(new PatternView(auraId, len, notes));
+            }
+            out.add(new MappingView(instrument, def, allowed, pol, vis, domainId, patterns));
         }
         return out;
     }

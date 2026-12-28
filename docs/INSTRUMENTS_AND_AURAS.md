@@ -37,7 +37,8 @@ Choices persist **per world, per instrument, and per tier** (saved in `<world>/d
 
 Under the selector (and above the hotbar while playing a mobile instrument with the HUD visible), a compact status line reports your current performance state:
 
-- **Waiting for notes:** Displays progress toward `noteThresholdMin` when `> 1`.
+- **Waiting for notes / Melodic pattern progress (`1.8.0+`):** Displays progress toward `noteThresholdMin` in default `LEGACY_ACTIVITY` mode, or accessible per-note sequence progress (`◆` matched / `◇` remaining, numeric step counter `k/N`, and next-note token `· <token>` when `hintVisibility = FULL`, or hidden prompt when `HIDDEN`) when an instrument is configured for `SELECTED_PATTERN` or `PATTERN_SELECTS_AURA`. Order matters rather than rhythm; run `/effectiveinstruments aura guide` while holding an instrument to view allowed pattern hints.
+- **Manual verified notes required (`1.8.0+`):** Displays `Manual verified notes required for pattern invocation` when a pattern-required instrument receives activity-only input (such as Immersive Melodies autoplay) under `REQUIRE_MANUAL_VERIFIED`; audio continues normally while magical invocation waits for manual notes.
 - **Active (`▲` / `▼`):** Shows the running aura and live count of affected targets.
 - **Practising (aura off):** `Off` mode is selected.
 - **Mobile aura paused — stationary aura active:** Stationary performance is overriding mobile output.
@@ -62,6 +63,16 @@ Effective Instruments tracks every potion effect it applies in an `EffectLedger`
 - **Strongest-wins (`effectOverwritePolicy = REFRESH_TIES`):** By default, an aura refreshes equal-tier effects and never downgrades stronger effects from beacons or potions.
 - **Shared songs:** If two bards play the same aura and one stops, the surviving bard's effects remain active rather than stripping the target.
 - **Clean release:** Switching auras, closing the instrument, or going silent removes only the effects placed by that performer (never external potions or beacons). Positive effects apply as `ambient` particles; offensive debuffs use non-ambient particles so hits are clearly visible.
+
+### Melodic Aura Invocation (`1.8.0+`, opt-in)
+
+By default (`LEGACY_ACTIVITY`), playing any qualifying note activates your selected aura just like `1.7.x`. Server owners and modpack authors can opt individual instruments — or the whole server via `[melodicInvocation]` — into **order-based note patterns**:
+
+- **`SELECTED_PATTERN`:** Choose an allowed aura in the selector (or `/effectiveinstruments aura`), then play its `2–12` note pattern in order to authorize it. Mistyped notes retain the longest valid prefix smoothly.
+- **`PATTERN_SELECTS_AURA`:** Play any allowed aura's pattern on that instrument to select and authorize it mid-session (switching patterns cleanly releases the prior aura's tracked effects without bypassing spell cooldowns). Mistyped notes restart at most at the newly played note so a mistake can never trigger an unintended aura.
+- **Order, never rhythm:** Pause freely between notes up to `melodicInvocation.patternInactivityResetTicks` (default `200` ticks / `10s`). Simultaneous distinct notes on the same tick reset partial progress rather than guessing order; held-note releases never advance or break patterns.
+- **Session vs. per-invocation latching:** Under `SESSION` (default), completing a pattern sustains channeling as long as you keep playing until silence, close, hand/slot swap, dimension change, or reload. Under `PER_INVOCATION`, you repeat the pattern for each legacy aura pulse or committed Iron's spell.
+- **Practice & hints:** Select `∅` (**Off**) any time to practice freely without invoking auras or spells. Hover selector tiles or run `/effectiveinstruments aura guide` to inspect sequences according to `hintVisibility` (`FULL`, `PROGRESS_ONLY`, or `HIDDEN`).
 
 ### Cosmetic duets
 

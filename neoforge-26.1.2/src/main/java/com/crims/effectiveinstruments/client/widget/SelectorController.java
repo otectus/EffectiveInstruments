@@ -217,12 +217,16 @@ public final class SelectorController {
 
     private List<Component> tooltip(Choice c) {
         List<Component> lines = new ArrayList<>();
+        com.crims.effectiveinstruments.melody.ActivationPolicy pol = ClientAuraCatalog.activationPolicy(tier, instrumentId);
         switch (c.mode()) {
             case DEFAULT -> {
                 lines.add(Component.translatable("selector.effectiveinstruments.default").withStyle(ChatFormatting.YELLOW));
                 if (c.preset() != null) {
                     lines.add(Component.translatable("selector.effectiveinstruments.default.detail", c.preset().displayName())
                             .withStyle(ChatFormatting.GRAY));
+                    if (instrumentId != null && pol.requiresPattern()) {
+                        AuraTooltip.appendPatternTooltip(lines, tier, instrumentId, c.preset().id());
+                    }
                 }
             }
             case OFF -> {
@@ -230,7 +234,7 @@ public final class SelectorController {
                 lines.add(Component.translatable("selector.effectiveinstruments.off.detail").withStyle(ChatFormatting.GRAY));
             }
             case EXPLICIT -> {
-                if (c.preset() != null) lines.addAll(AuraTooltip.lines(c.preset()));
+                if (c.preset() != null) lines.addAll(AuraTooltip.lines(c.preset(), tier, instrumentId));
             }
         }
         if (!mapped && c.mode() != SelectionMode.OFF) {
@@ -357,7 +361,7 @@ public final class SelectorController {
         return nextRect == null ? null : nextRect.clone();
     }
 
-    /** Narration for one choice: name, selected state, position. */
+    /** Narration for one choice: name, selected state, position, and visible pattern notes when active. */
     public Component narration(int index) {
         Choice c = choices.get(index);
         Component name = switch (c.mode()) {
@@ -368,8 +372,19 @@ public final class SelectorController {
                     c.preset().displayName());
         };
         boolean selected = c.matches(mode, explicitId);
-        return Component.translatable(selected ? "narration.effectiveinstruments.choice.selected"
-                : "narration.effectiveinstruments.choice", name, index + 1, choices.size());
+        net.minecraft.network.chat.MutableComponent base = Component.translatable(
+                selected ? "narration.effectiveinstruments.choice.selected" : "narration.effectiveinstruments.choice",
+                name, index + 1, choices.size());
+        if (c.preset() != null && instrumentId != null
+                && ClientAuraCatalog.activationPolicy(tier, instrumentId).requiresPattern()
+                && ClientAuraCatalog.hintVisibility(tier, instrumentId).transmitsNoteTokens()) {
+            var pv = ClientAuraCatalog.pattern(tier, instrumentId, c.preset().id());
+            if (pv != null && !pv.notes().isEmpty()) {
+                base.append(". ").append(Component.translatable("tooltip.effectiveinstruments.pattern.notes",
+                        pv.notes().size(), String.join(" ", pv.notes())));
+            }
+        }
+        return base;
     }
 
     public int focusIndex() {

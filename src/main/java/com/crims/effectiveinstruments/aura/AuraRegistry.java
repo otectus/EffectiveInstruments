@@ -67,11 +67,13 @@ public final class AuraRegistry {
             Map<String, AuraPreset> effective,
             List<AuraPreset> enabled,
             ResolvedAuraCatalog catalog,
+            Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> stationaryPatterns,
+            Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> mobilePatterns,
             boolean loaded
     ) {}
 
     static final Snapshot EMPTY = new Snapshot(0L, Map.of(), Map.of(), List.of(),
-            ResolvedAuraCatalog.empty(), false);
+            ResolvedAuraCatalog.empty(), Map.of(), Map.of(), false);
 
     private static volatile Snapshot current = EMPTY;
     /** Candidate visible only to the thread performing a reload. */
@@ -331,7 +333,8 @@ public final class AuraRegistry {
         presetSources = Map.of();
         lastReport = DataReport.EMPTY;
         // Revision stays monotonic across worlds in one JVM (clients compare it).
-        current = new Snapshot(current.revision(), Map.of(), Map.of(), List.of(), ResolvedAuraCatalog.empty(), false);
+        current = new Snapshot(current.revision(), Map.of(), Map.of(), List.of(),
+                ResolvedAuraCatalog.empty(), Map.of(), Map.of(), false);
     }
 
     // --- Selection helpers (shared by packets, tick loops and the catalog sync) ---
@@ -443,6 +446,90 @@ public final class AuraRegistry {
         return current.catalog().get(id);
     }
 
+    /**
+     * 1.8.0: resolved melodic invocation policy and runnable pattern table for an
+     * instrument on {@code tier}.
+     */
+    public static com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns resolvedPatterns(
+            BuffTier tier, @Nullable ResourceLocation instrument) {
+        if (instrument == null) {
+            return com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns.legacy(
+                    "", com.crims.effectiveinstruments.melody.NoteDomain.forInstrument(null, tier));
+        }
+        Snapshot snap = current;
+        Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> map =
+                tier == BuffTier.MOBILE ? snap.mobilePatterns() : snap.stationaryPatterns();
+        com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns found = map.get(instrument);
+        if (found != null) return found;
+
+        // Unmapped third-party/tagged instrument: inherit server default policy.
+        String instKey = instrument.toString();
+        com.crims.effectiveinstruments.melody.NoteDomain dom =
+                com.crims.effectiveinstruments.melody.NoteDomain.forInstrument(instKey, tier);
+        com.crims.effectiveinstruments.melody.ActivationPolicy defPolicy = EIServerConfig.defaultActivationPolicySafe();
+        if (!defPolicy.requiresPattern()) {
+            return com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns.legacy(instKey, dom);
+        }
+        return new com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns(
+                instKey,
+                defPolicy,
+                EIServerConfig.unverifiedBackendPolicySafe(),
+                EIServerConfig.defaultHintVisibilitySafe(),
+                com.crims.effectiveinstruments.melody.PatternLatchScope.SESSION,
+                dom,
+                Map.of(),
+                Map.of(),
+                true
+        );
+    }
+
+    /**
+     * 1.8.0: active runnable pattern map for an instrument session, synthesizing a
+     * single deterministic target pattern for an unmapped tagged instrument when
+     * {@code SELECTED_PATTERN} is active globally.
+     */
+    public static Map<String, List<String>> runnablePatternsForSession(
+            BuffTier tier, @Nullable ResourceLocation instrument, @Nullable String selectedAuraId) {
+        if (instrument == null) return Map.of();
+        com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns resolved = resolvedPatterns(tier, instrument);
+        if (!resolved.requiresPattern()) return Map.of();
+        MappingTable table = tier == BuffTier.MOBILE ? MobileInstrumentAuraMapping.table() : InstrumentAuraMapping.table();
+        if (table.get(instrument) != null) {
+            return filterOffensiveEnabled(resolved.runnablePatterns());
+        }
+        // Unmapped instrument under global SELECTED_PATTERN: derive single aura sequence on demand.
+        if (resolved.policy() == com.crims.effectiveinstruments.melody.ActivationPolicy.SELECTED_PATTERN
+                && selectedAuraId != null) {
+            Map<String, SelectionRules.PresetView> views = presetViews();
+            if (!SelectionRules.accepts(tier, selectedAuraId, null, views, views.values())) return Map.of();
+            Optional<ResolvedAuraCatalog.Entry> catEntry = current.catalog().get(selectedAuraId);
+            if (catEntry.isPresent() && !catEntry.get().runnable()) return Map.of();
+            AuraPreset preset = getById(selectedAuraId).orElse(null);
+            if (preset == null || !preset.enabled() || (preset.isOffensive() && !EIServerConfig.safe(EIServerConfig.OFFENSIVE_AURAS_ENABLED, true))) {
+                return Map.of();
+            }
+            long seed = com.crims.effectiveinstruments.data.WorldPatternSeed.currentSeed();
+            com.crims.effectiveinstruments.data.WorldPatternSeed.ensurePersisted("unmapped_selected_pattern");
+            List<String> seq = com.crims.effectiveinstruments.melody.PatternGenerator.generateSingle(
+                    seed, table.tierName(), instrument.toString(), selectedAuraId,
+                    resolved.domain(), EIServerConfig.defaultGeneratedLengthSafe());
+            return Map.of(selectedAuraId, seq);
+        }
+        return Map.of();
+    }
+
+    private static Map<String, List<String>> filterOffensiveEnabled(Map<String, List<String>> runnable) {
+        if (runnable.isEmpty() || EIServerConfig.safe(EIServerConfig.OFFENSIVE_AURAS_ENABLED, true)) {
+            return runnable;
+        }
+        Map<String, List<String>> filtered = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : runnable.entrySet()) {
+            AuraPreset p = getById(e.getKey()).orElse(null);
+            if (p != null && !p.isOffensive()) filtered.put(e.getKey(), e.getValue());
+        }
+        return Collections.unmodifiableMap(filtered);
+    }
+
     // --- Resolution ---
 
     private record Resolved(Map<String, AuraPreset> effective, ResolvedAuraCatalog catalog) {}
@@ -541,9 +628,18 @@ public final class AuraRegistry {
         ResolvedAuraCatalog stamped = new ResolvedAuraCatalog(rev, catalog.mode(), catalog.resourceMode(),
                 catalog.providerStatus(), catalog.entries());
         List<AuraPreset> enabled = effective.values().stream().filter(AuraPreset::enabled).toList();
+        Map<String, SelectionRules.PresetView> views = buildViews(effective.values());
+        boolean[] anyGenerated = {false};
+        Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> statPatterns =
+                buildTierPatterns(BuffTier.STATIONARY, InstrumentAuraMapping.table(), views, stamped, anyGenerated);
+        Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> mobPatterns =
+                buildTierPatterns(BuffTier.MOBILE, MobileInstrumentAuraMapping.table(), views, stamped, anyGenerated);
+        if (anyGenerated[0]) {
+            com.crims.effectiveinstruments.data.WorldPatternSeed.ensurePersisted("registry_publish");
+        }
         current = new Snapshot(rev, Collections.unmodifiableMap(new LinkedHashMap<>(source)),
                 Collections.unmodifiableMap(new LinkedHashMap<>(effective)),
-                enabled, stamped, true);
+                enabled, stamped, statPatterns, mobPatterns, true);
         Change change = new Change(old, rev, reason);
         for (Consumer<Change> l : LISTENERS) {
             try {
@@ -552,6 +648,68 @@ public final class AuraRegistry {
                 EffectiveInstrumentsMod.LOGGER.error("Aura registry listener failed for {}", change, t);
             }
         }
+    }
+
+    private static Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> buildTierPatterns(
+            BuffTier tier,
+            MappingTable table,
+            Map<String, SelectionRules.PresetView> views,
+            ResolvedAuraCatalog catalog,
+            boolean[] anyGenerated
+    ) {
+        long seed = com.crims.effectiveinstruments.data.WorldPatternSeed.currentSeed();
+        com.crims.effectiveinstruments.melody.ActivationPolicy defPolicy = EIServerConfig.defaultActivationPolicySafe();
+        com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy defFallback = EIServerConfig.unverifiedBackendPolicySafe();
+        com.crims.effectiveinstruments.melody.HintVisibility defHints = EIServerConfig.defaultHintVisibilitySafe();
+        int defLen = EIServerConfig.defaultGeneratedLengthSafe();
+
+        Map<ResourceLocation, com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns> out = new LinkedHashMap<>();
+        for (Map.Entry<ResourceLocation, MappingAssembler.Entry> me : table.entries().entrySet()) {
+            ResourceLocation instId = me.getKey();
+            String instKey = instId.toString();
+            MappingAssembler.Entry entry = me.getValue();
+            com.crims.effectiveinstruments.melody.InstrumentPatternConfig pcfg = entry.patternConfig();
+            com.crims.effectiveinstruments.melody.ActivationPolicy policy = pcfg.effectivePolicy(defPolicy);
+            com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy fallback = pcfg.effectiveUnverifiedFallback(defFallback);
+            com.crims.effectiveinstruments.melody.HintVisibility hints = pcfg.effectiveHintVisibility(defHints);
+            com.crims.effectiveinstruments.melody.PatternLatchScope latch = pcfg.effectiveLatchScope();
+            com.crims.effectiveinstruments.melody.NoteDomain domain = pcfg.declaredDomain() != null
+                    ? pcfg.declaredDomain()
+                    : com.crims.effectiveinstruments.melody.NoteDomain.forInstrument(instKey, tier);
+
+            if (!policy.requiresPattern() && !pcfg.hasOverrides()) {
+                out.put(instId, new com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns(
+                        instKey, policy, fallback, hints, latch, domain, Map.of(), Map.of(), false));
+                continue;
+            }
+
+            com.crims.effectiveinstruments.melody.PatternGenerator.GenerationResult gen =
+                    com.crims.effectiveinstruments.melody.PatternGenerator.resolve(
+                            seed, table.tierName(), instKey, domain, entry.allowed(), pcfg, policy, defLen);
+            Map<String, List<String>> allPatterns = Map.of();
+            boolean usedGen = false;
+            if (gen instanceof com.crims.effectiveinstruments.melody.PatternGenerator.GenerationResult.Ok ok) {
+                allPatterns = ok.patterns();
+                usedGen = ok.usesGenerated();
+                if (usedGen && policy.requiresPattern()) anyGenerated[0] = true;
+            } else if (gen instanceof com.crims.effectiveinstruments.melody.PatternGenerator.GenerationResult.Failure fail) {
+                EffectiveInstrumentsMod.LOGGER.warn("Pattern resolution skipped for {}: {}", instKey, fail.reason());
+            }
+
+            List<String> choosable = SelectionRules.allowedIds(
+                    tier, new SelectionRules.MappingView(entry.defaultId(), entry.allowed()), views, views.values());
+            Map<String, List<String>> runnable = new LinkedHashMap<>();
+            for (String auraId : choosable) {
+                List<String> seq = allPatterns.get(auraId);
+                if (seq == null) continue;
+                ResolvedAuraCatalog.Entry catEntry = catalog.entries().get(auraId);
+                if (catEntry != null && !catEntry.runnable()) continue;
+                runnable.put(auraId, seq);
+            }
+            out.put(instId, new com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns(
+                    instKey, policy, fallback, hints, latch, domain, allPatterns, runnable, usedGen));
+        }
+        return Collections.unmodifiableMap(out);
     }
 
     private static Map<String, AuraPreset> index(List<AuraPreset> presets) {

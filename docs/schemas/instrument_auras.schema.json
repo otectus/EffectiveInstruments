@@ -1,15 +1,16 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/otectus/EffectiveInstruments/blob/main/docs/schemas/instrument_auras.schema.json",
-  "title": "Effective Instruments — Instrument Aura Mapping",
-  "description": "Schema for config/effective_instruments/instrument_auras.json. Maps instrument ResourceLocation ids to aura configs.",
+  "title": "Effective Instruments — Instrument Aura Mapping (v1-v3)",
+  "description": "Schema for data/<namespace>/effectiveinstruments/aura/{instrument_map,mobile_instrument_map}/*.json and config/effective_instruments/{instrument_auras,mobile_instrument_auras}.json. Maps instrument ResourceLocation/Identifier ids to aura allow-lists and optional 1.8.0 melodic pattern invocation settings.",
   "type": "object",
   "properties": {
     "schemaVersion": {
       "type": "integer",
-      "description": "Schema version. Current: 2 (generated since 1.6.0; the format is unchanged in 1.7.0, whose loader accepts versions up to 3). Files with a newer version than the running mod supports are rejected.",
+      "description": "Schema version. Shipped untouched defaults use 2; 1.8.0 adds schema 3 for optional melodic pattern invocation fields. Files declaring > 3 are skipped.",
       "minimum": 1,
-      "default": 1
+      "maximum": 3,
+      "default": 2
     }
   },
   "patternProperties": {
@@ -17,11 +18,11 @@
       "description": "Keys starting with underscore are treated as comments and ignored by the loader."
     },
     "^[a-z0-9_.-]+:[a-z0-9_/.-]+$": {
-      "description": "Instrument ResourceLocation key. Value is either a shorthand aura id string or a config object.",
+      "description": "Instrument ResourceLocation / Identifier key. Value is either a shorthand aura id string or a mapping config object.",
       "oneOf": [
         {
           "type": "string",
-          "description": "Shorthand: sets both default and only-allowed aura to this id."
+          "description": "Shorthand: sets both default and only-allowed aura to this id under the server default activation policy."
         },
         {
           "type": "object",
@@ -29,13 +30,86 @@
           "properties": {
             "default": {
               "type": "string",
-              "description": "The aura id auto-selected when the instrument opens."
+              "description": "The aura id resolved when the player chooses Use instrument default."
             },
             "allowed": {
               "type": "array",
-              "description": "All aura ids shown in the selector. The default is always included automatically.",
+              "description": "All aura ids allowed for this instrument. The default is always included automatically.",
               "items": { "type": "string" },
               "uniqueItems": true
+            },
+            "activationPolicy": {
+              "type": "string",
+              "description": "Optional 1.8.0 per-instrument override of melodicInvocation.defaultActivationPolicy.",
+              "enum": ["LEGACY_ACTIVITY", "SELECTED_PATTERN", "PATTERN_SELECTS_AURA"]
+            },
+            "unverifiedFallback": {
+              "type": "string",
+              "description": "Optional 1.8.0 behavior when note identity cannot be verified on the active path (e.g. Immersive Melodies autoplay or legacy activity-only API).",
+              "enum": ["REQUIRE_MANUAL_VERIFIED", "LEGACY_FALLBACK"]
+            },
+            "hintVisibility": {
+              "type": "string",
+              "description": "Optional 1.8.0 client hint exposure. PROGRESS_ONLY and HIDDEN omit note tokens over the wire.",
+              "enum": ["FULL", "PROGRESS_ONLY", "HIDDEN"]
+            },
+            "latchScope": {
+              "type": "string",
+              "description": "Optional 1.8.0 authorization lifetime: SESSION channels while active notes continue; PER_INVOCATION authorizes a single pulse or single committed spell cast.",
+              "enum": ["SESSION", "PER_INVOCATION"]
+            },
+            "noteDomain": {
+              "type": "string",
+              "description": "Canonical note domain for custom/API instruments. Known GI, EMI, and IM instruments enforce their hardware domain automatically.",
+              "enum": [
+                "grid_3x7",
+                "grid_2x7",
+                "drum_djem_2x4",
+                "drum_glorious",
+                "grid_noteblock_3x8",
+                "midi_chromatic",
+                "custom"
+              ]
+            },
+            "patterns": {
+              "type": "object",
+              "description": "Fixed ordered canonical note sequences keyed by allowed aura id (2..12 tokens each, prefix-free and duplicate-free across the instrument).",
+              "maxProperties": 16,
+              "patternProperties": {
+                "^[a-z0-9_]+$": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 12,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "generatePatterns": {
+              "description": "Opt-in deterministic world-seeded pattern generation for allowed auras without a fixed entry in patterns.",
+              "oneOf": [
+                { "type": "boolean" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "enabled": { "type": "boolean", "default": true },
+                    "length": { "type": "integer", "minimum": 2, "maximum": 12 },
+                    "minLength": { "type": "integer", "minimum": 2, "maximum": 12 },
+                    "maxLength": { "type": "integer", "minimum": 2, "maximum": 12 },
+                    "alphabet": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 16 },
+                      "uniqueItems": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "additionalProperties": false

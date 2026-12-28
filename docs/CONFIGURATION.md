@@ -7,8 +7,9 @@ Effective Instruments uses two Forge / NeoForge TOML configuration files plus op
 | Server config | `<world>/serverconfig/effective_instruments/server.toml` | Auras, targeting, durability, duets, Iron's spells, NPC bards | On world load or live Forge / NeoForge config reload (server-authoritative in multiplayer) |
 | Client config | `config/effective_instruments/client.toml` | Selector overlay, tooltips, status HUD, particles, duet cues | Immediately; particle/reduced-motion changes sync to the server on edit |
 | Entity classification | `config/effective_instruments/entity_classification.json` | Curated mod mob target overrides | On world load and `/effectiveinstruments reload` (generated on first run with `21` entries) |
-| Optional JSON overrides | `config/effective_instruments/{auras/*.json, instrument_auras.json, mobile_instrument_auras.json, instrument_durability.json}` | Overrides layered over datapacks when `general.allowConfigOverrides = true` | On world load and `/effectiveinstruments reload` (never auto-generated or rewritten in `1.7.0`) |
+| Optional JSON overrides | `config/effective_instruments/{auras/*.json, instrument_auras.json, mobile_instrument_auras.json, instrument_durability.json}` | Overrides layered over datapacks when `general.allowConfigOverrides = true` | On world load and `/effectiveinstruments reload` (never auto-generated or rewritten in `1.7.0+`) |
 | World operator mappings | `<world>/effectiveinstruments/mapping_overrides.json` | World-scoped edits from `/effectiveinstruments mapping` | Immediately upon `apply` / `remove` / `undo` when `general.allowOperatorMappingEdits = true` |
+| World pattern seed | `<world>/effectiveinstruments/pattern_seed.json` | Server-owned seed for deterministically generated `1.8.0` note patterns (independent of Minecraft worldgen seed; never networked) | Lazily created when generated patterns are first used, or on `/effectiveinstruments mapping seed reroll` |
 
 > [!TIP]
 > **Modpack defaults:** To apply the same `server.toml` to every newly created world, place a copy at `defaultconfigs/effective_instruments/server.toml` in your instance directory.
@@ -111,7 +112,7 @@ Applies when Immersive Melodies is installed (no-op otherwise). Target category 
 
 ### `[ironsSpellbooks]`
 
-Controls the Iron's Spells 'n Spellbooks spell provider (separate from `[npcs.irons_spellbooks]`).
+Controls the Iron's Spells 'n Spellbooks spell provider (separate from `[npcs.irons_spellbooks]`). Active on **Forge `1.20.1`** and **NeoForge `1.21.1`** when a supported `3.16.x` Iron's release is installed (inert on NeoForge `26.1.2` until an audited upstream Iron's release exists).
 
 | Key | Default | Range / Type | Effect |
 |---|---|---|---|
@@ -182,6 +183,19 @@ Controls the Iron's Spells 'n Spellbooks spell provider (separate from `[npcs.ir
 | `npcs.mca.enabled` | `true` | `boolean` | Enable MCA Reborn villager adapter |
 | `npcs.mca.respectRelationships` | `true` | `boolean` | Treat an MCA villager's married partner UUID as their owner |
 | `npcs.pehkui.respectScaleForRadius` | `true` | `boolean` | Multiply non-player performer aura radius by Pehkui `BASE` scale (`0.1–8.0`) |
+
+### `[melodicInvocation]` (`1.8.0+`)
+
+Controls opt-in ordered-note invocation. Graded strictly on **note order**, never rhythmic tempo. Untouched installs default to `LEGACY_ACTIVITY` so `1.7.x` choose-an-aura-and-play gameplay stays 100% unchanged unless enabled here or per instrument in mapping schema `v3`.
+
+| Key | Default | Range / Type | Effect |
+|---|---|---|---|
+| `defaultActivationPolicy` | `LEGACY_ACTIVITY` | Enum (`LEGACY_ACTIVITY`, `SELECTED_PATTERN`, `PATTERN_SELECTS_AURA`) | Global default policy for instruments that omit `activationPolicy`. `SELECTED_PATTERN`: pick an allowed aura, then play its sequence to authorize it. `PATTERN_SELECTS_AURA`: completing any allowed aura's sequence on that instrument selects and authorizes it in-session (`Off` still practices) |
+| `unverifiedBackendPolicy` | `REQUIRE_MANUAL_VERIFIED` | Enum (`REQUIRE_MANUAL_VERIFIED`, `LEGACY_FALLBACK`) | Behavior when an instrument requires a pattern on an activity-only path (such as Immersive Melodies autoplay or legacy count-only API). `REQUIRE_MANUAL_VERIFIED` withholds magical activation until manual verified notes are played (music still sounds); `LEGACY_FALLBACK` lets activity-only playback run the saved/default aura without pattern switching |
+| `npcPatternPolicy` | `LEGACY_AUTOMATIC` | Enum (`LEGACY_AUTOMATIC`, `REQUIRE_VERIFIED_EMITTER`, `QUIET_WHEN_REQUIRED`) | How NPC bards behave when holding a pattern-required instrument: keep normal autonomous performance (`LEGACY_AUTOMATIC`), require a verified `EffectiveInstrumentsAPI.notifyNpcNotePlayed` emitter (`REQUIRE_VERIFIED_EMITTER`), or stay silent (`QUIET_WHEN_REQUIRED`) |
+| `defaultHintVisibility` | `FULL` | Enum (`FULL`, `PROGRESS_ONLY`, `HIDDEN`) | Client hint exposure when a mapping omits `hintVisibility`. `FULL` syncs and shows canonical note tokens + `◆`/`◇` progress; `PROGRESS_ONLY` omits tokens over the wire and shows `k/N` step progress only; `HIDDEN` omits both tokens and partial counts until matched |
+| `patternInactivityResetTicks` | `200` | `40–1200` | Ticks of silence before an unfinished partial note sequence expires (`200` = `10s`). Players can pause freely between notes inside this window without rhythm grading |
+| `defaultGeneratedLength` | `5` | `2–12` | Default note count for deterministically generated world-seeded patterns when `generatePatterns` omits `length` |
 
 ---
 

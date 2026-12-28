@@ -10,13 +10,13 @@ An item tracks durability if it meets any of these rules:
 2. It appears in a stationary or mobile instrument mapping (`instrument_map` / `mobile_instrument_map`).
 3. It is tagged `#effectiveinstruments:instruments` (or `#effective_instruments:instruments`).
 
-Accessories from instrument mods (violin bows, bachi, records, loopers) are not listed or tagged, so they never wear out. Items added only via a mapping or tag without an explicit durability row inherit `durability.defaultMax` (default `1200`) with material repair disabled.
+Accessories from instrument mods (violin bows, bachi, records, loopers) and temporary display props (`mca:temporary`, `townstead:prop`, `mca_suite:temporary_prop`) are excluded, so they never wear out. Items added only via a mapping or tag without an explicit durability row inherit `durability.defaultMax` (default `1200`) with material repair disabled.
 
 ## How wear and breaking work
 
 - **Stationary wear:** Consumes `durability.costPerNote` (default `1`) per tap or per held-note attack on the **played hand's** item stack. Note releases never consume durability. Placed block instruments (such as placed keyboards or kotos) take no durability damage.
 - **Mobile wear:** Consumes `durability.costPerMobilePulse` (default `1`) once per pulse (`20` ticks) during active autoplay or verified free-play. Browsing the Immersive Melodies list silently costs `0` durability.
-- **Offensive multiplier:** Playing a negative-polarity aura multiplies wear by `offensiveTargeting.durabilityCostMultiplier` (default `2×`).
+- **Offensive multiplier & melodic patterns (`1.8.0+`):** Playing a negative-polarity aura multiplies wear by `offensiveTargeting.durabilityCostMultiplier` (default `2×`). When an instrument uses `SELECTED_PATTERN` or `PATTERN_SELECTS_AURA`, pending/incomplete notes before a pattern completes wear at the base `1×` rate (no extra charges and no refunds on mistyped notes), and the completing note plus active session notes apply the resolved aura's polarity multiplier once.
 - **Practice mode (`Off`):** Playing with `Off` selected still wears the instrument by default (`general.practiceModeWearsInstrument = true`); set it to `false` for wear-free practice.
 - **Creative mode:** Creative players do not wear out instruments by default (`durability.creativeImmunity = true`).
 - **NPC bards:** Each stationary phrase note played by an NPC wears its held instrument by `1×` (or `2×` for offensive) when `durability.enabled = true`. Mobile NPCs wear their instrument per pulse.

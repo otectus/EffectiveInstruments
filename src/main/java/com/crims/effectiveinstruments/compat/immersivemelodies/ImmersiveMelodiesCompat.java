@@ -138,6 +138,13 @@ public final class ImmersiveMelodiesCompat {
         return !paused;
     }
 
+    /** Returns the selected melody id stored on an IM stack, or {@code ""} when unset. */
+    public static String readMelodyId(ItemStack stack) {
+        if (stack.isEmpty()) return "";
+        CompoundTag tag = stack.getTag();
+        return tag != null ? tag.getString(MELODY_TAG_KEY) : "";
+    }
+
     /** Result of {@link #findActivePlayingStack}: the instrument's registry id and its backing stack. */
     public record HeldInstrument(ResourceLocation instrumentId, ItemStack stack) {}
 

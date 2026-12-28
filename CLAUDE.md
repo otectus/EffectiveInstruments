@@ -3,12 +3,19 @@
 ## Quick Reference
 - **Mod ID**: `effectiveinstruments`
 - **Package**: `com.crims.effectiveinstruments`
-- **Version**: 1.7.1 (network protocol 6)
+- **Version**: 1.8.0 (network protocol 7)
 - **Targets**:
   - **Forge 1.20.1** (root `.`): MC `1.20.1`, Forge `47.4.29` (floor `47.4.0`), Java `17`, Official mappings
   - **NeoForge 1.21.1** (`neoforge-1.21.1/`): MC `1.21.1`, NeoForge `21.1.268` (floor `21.1.194`), Java `21`, Official + Parchment `2024.11.17`
   - **NeoForge 26.1.2** (`neoforge-26.1.2/`): MC `26.1.2`, NeoForge `26.1.2.130` (floor `26.1.2.22-beta`), Java `25`, Official mappings (Mojang-unobfuscated)
 - **License**: GPL-3.0-only (since 1.7.0; earlier releases MIT)
+
+## 1.8.0 Architecture (Melodic Aura Invocation & 1.7.2 NPC Safety)
+- **Pure recognition & generation (`melody/`):** `ActivationPolicy` (`LEGACY_ACTIVITY`, `SELECTED_PATTERN`, `PATTERN_SELECTS_AURA`), `NoteIdentityCapability` (`NOTE_IDENTITY_VERIFIED`, `ACTIVITY_ONLY`, `UNAVAILABLE`), `UnverifiedBackendPolicy` (`REQUIRE_MANUAL_VERIFIED`, `LEGACY_FALLBACK`), `HintVisibility` (`FULL`, `PROGRESS_ONLY`, `HIDDEN`), `PatternLatchScope` (`SESSION`, `PER_INVOCATION`), `NpcPatternPolicy` (`LEGACY_AUTOMATIC`, `REQUIRE_VERIFIED_EMITTER`, `QUIET_WHEN_REQUIRED`), `NoteDomain` (`GI_GRID_21`, `GI_HORN_14`, `GI_DRUM_2`, `GI_DJEM_8`, `EMI_NOTEBLOCK_25`, `MIDI_CHROMATIC`), `PatternGenerator` (algorithm v1, SplitMix64, prefix-free & duplicate-free, JSON-order independent), `OrderPatternMatcher` (order-only prefix trie with longest-valid-suffix recovery, same-tick chord rejection, inactivity expiry, and session-generation invalidation), `BackendCapabilityMatrix`, `ResolvedInstrumentPatterns`, `InstrumentPatternSpec`.
+- **World pattern seed:** `data/WorldPatternSeed` (`<world>/effectiveinstruments/pattern_seed.json`), separate from Minecraft worldgen seed and never sent over the network.
+- **Mapping schema v3:** `MappingAssembler` + `MappingTable` + `WorldMappingOverrides` + `AuraRegistry` validate per-row policies, fixed `patterns`, and `generatePatterns`, syncing bounded client hints in `SyncAuraCatalogS2CPacket` and live progress in `PerformanceStatusS2CPacket` on wire protocol **7**.
+- **Authoritative note extraction:** GI `5.2` (`Genshin52EventAdapter`), GI `5.0`/`5.1` (`Genshin50LegacyEventAdapter` / `Genshin51LegacyEventAdapter`), EMI note-block pitch `-12..+12`, and IM `0.8.6` `NoteBroadcastRequestMixin` (`@At("RETURN")` on `handle(Player)` reading `tone` & `velocity`, filtering `velocity <= 0` releases). IM autoplay is `ACTIVITY_ONLY`; Brain-driven IM NPCs (e.g. Touhou Little Maid) are discovered by `ImmersiveMelodiesAuraHandler`.
+- **1.7.2 NPC safety preserved:** `TemporaryPropFilter`, `NpcInteractionGuard` (MCA Crime/Activities), `MCAReflection` zombie/hostile/busy guards, NeoForge `InteractClickDedup`, and `EventPriority.LOWEST` + `isCanceled()` death cleanup.
 
 ## Build
 - Full build per target: `clean build` (unit tests, `checkCompatAuditInvariant`, `compileGametestJava`, jar; use `/home/otectus/Projects/.mcmod-tools/gradlew-quiet.sh <repo> <task>` with the target's JDK).

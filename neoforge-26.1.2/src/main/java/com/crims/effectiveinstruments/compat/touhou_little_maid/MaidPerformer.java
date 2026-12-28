@@ -64,6 +64,10 @@ public final class MaidPerformer implements IAuraPerformer {
     }
 
     @Override public Optional<Identifier> selectedAuraId() {
+        if (tier == PerformerTier.MOBILE) {
+            var mob = com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.getView(maid.getUUID());
+            return mob == null ? Optional.empty() : Optional.of(Identifier.fromNamespaceAndPath(EffectiveInstrumentsMod.MODID, mob.auraId()));
+        }
         AuraManager.PlayerAuraState state = AuraManager.getState(maid.getUUID());
         if (state == null) return Optional.empty();
         AuraPreset preset = state.getSelectedAura();
@@ -86,7 +90,8 @@ public final class MaidPerformer implements IAuraPerformer {
     }
 
     private boolean isPlayableInstrument(ItemStack stack) {
-        if (stack.isEmpty() || InstrumentDurability.isBroken(stack)) return false;
+        if (stack.isEmpty() || com.crims.effectiveinstruments.compat.TemporaryPropFilter.isTemporaryProp(stack)
+                || InstrumentDurability.isBroken(stack)) return false;
         Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         if (id == null) return false;
         if (tier == PerformerTier.MOBILE) return MobileInstrumentAuraMapping.hasMapping(id);

@@ -21,8 +21,8 @@ Effective Instruments generalizes the musician pipeline from players to any `Liv
 | **Doggy Talents Next** (`doggytalents`) | `1.18.64+` | **Off-hand** preferred (fallback: main hand) | Vanilla `TamableAnimal` | Target acquired, damaged, aggressive, or `BERSERKER`/`AGGRESSIVE` mode. Requires sitting or `DOCILE` mode (`requireSittingOrDocile = true`). Goal priority `6`; min `100`-tick cooldown |
 | **Iron's Spells Summons** (`irons_spellbooks`) | `3.4+` / `3.16.x` | Main hand (fallback: off-hand) | `IMagicSummon.getSummoner()` + `SetSummonOwnerEvent` cache | Target acquired, damaged, or aggressive. Legacy `3.4.x` stops `60` ticks before `summon_timer` ends; `3.16.x` binds to summon liveness. Unresolved owners never cast offensive auras. Casts native spells via `PerformanceSpellCastEvent` |
 | **Ars Nouveau** (`ars_nouveau`) | `4.0+` | Main hand (fallback: off-hand) | **Ownerless** (bypasses `requireOwnerOnline`; uses global target buckets) | Starbuncles perform when idle (`allowStarbuncle = true`; `allowFamiliars` is reserved/no-op) |
-| **Touhou Little Maid** (`touhou_little_maid`) | `1.5.0+` | Main hand (fallback: off-hand) | Vanilla `TamableAnimal` | Target acquired, damaged, aggressive, or maid task UID containing `attack`, `combat`, or `guard`. Buff-only by default (`allowOffensiveAuras = false`) |
-| **MCA Reborn** (`mca`) | `7.0+` / `8.0+` | Main hand (fallback: off-hand) | Married partner UUID via `EntityRelationship` (`net.conczin.mca` & legacy `net.mca`; `respectRelationships = true` treats spouse as `OWN_PET`) | Target acquired, damaged, aggressive, sleeping, or trading. Goal priority `8`. Equip via `/item replace entity <target> weapon.mainhand with <instrument_id>` |
+| **Touhou Little Maid** (`touhou_little_maid`) | `1.5.0+` | Main hand (fallback: off-hand) | Vanilla `TamableAnimal` | Target acquired, damaged, aggressive, or maid task UID containing `attack`, `combat`, or `guard`. Buff-only by default (`allowOffensiveAuras = false`). Supports both stationary GI/EMI goals and Brain-driven Immersive Melodies performances |
+| **MCA Reborn** (`mca`) | `7.0+` / `8.0+` | Main hand (fallback: off-hand) | Married partner UUID via `EntityRelationship` (`net.conczin.mca` & legacy `net.mca`; `respectRelationships = true` treats spouse as `OWN_PET`) | Target acquired, damaged, aggressive, sleeping, trading, panicking, active MCA job/chore, or restrained/detained state (**MCA: Crime** custody/restraint and shared busy/detained markers via `NpcInteractionGuard`). Infected/zombie and hostile MCA villagers are excluded; temporary display props (`mca:temporary`, `townstead:prop`, `mca_suite:temporary_prop`) are ignored |
 | **Pehkui** (`pehkui`, library) | `3.0+` | *(Radius hook only)* | *(Non-player performers only)* | Multiplies non-player aura radius by Pehkui `BASE` scale clamped to `0.1–8.0` (`respectScaleForRadius = true`). Player radius is never scaled |
 
 > [!NOTE]
@@ -33,7 +33,7 @@ Effective Instruments generalizes the musician pipeline from players to any `Liv
 Owners (and operators; ownerless NPCs require operator permission) can control how their companion bards perform (`npcs.companionControls = true`):
 
 - **In-world:** **Sneak + Use (right-click)** with an **empty main hand** on an NPC holding a playable instrument to cycle:
-  `Automatic` (plays whenever idle) → `Quiet` (never starts automatically) → `Play a phrase` (plays one musical phrase immediately when eligible, then returns to `Automatic`).
+  `Automatic` (plays whenever idle) → `Quiet` (never starts automatically) → `Play a phrase` (plays one musical phrase immediately when eligible, then returns to `Automatic`). *(On NeoForge `1.21.1` and `26.1.2`, `EntityInteractSpecific` with 1-tick click deduplication ensures empty-hand `Sneak + Use` works cleanly on MCA Reborn `7.8+` villagers without double-toggling; companion controls stand down while either the player or NPC is detained/restrained.)*
 - **In chat:**
   - `/effectiveinstruments bard <entity> info` — view current mode, last inhibition reason, and stored aura choices.
   - `/effectiveinstruments bard <entity> mode automatic|quiet` — toggle autonomous performing.
@@ -52,3 +52,10 @@ Modpack authors can turn any `Mob` into a performer — or block specific mobs f
 - `#effective_instruments:never_performer`: Prevents the entity type from performing through any adapter or tag.
 
 See [Pack authors](PACK_AUTHORS.md#entity-type-tags-item-tag-and-classification) for full tag lists, classification precedence, and `entity_classification.json` examples.
+
+## Melodic Aura Invocation policy for NPCs (`1.8.0+`)
+
+NPC bards cannot read the player pattern UI, so `melodicInvocation.npcPatternPolicy` defaults to **`LEGACY_AUTOMATIC`** — companion and autonomous NPCs keep performing their configured aura normally even when player instruments require note patterns. Pack authors who want stricter NPC rules on pattern-configured instruments can set:
+
+- `REQUIRE_VERIFIED_EMITTER`: withholds NPC aura/spell activation on pattern-required instruments unless a verified note-emitter drives `EffectiveInstrumentsAPI.notifyNpcNotePlayed(...)` through the full pattern.
+- `QUIET_WHEN_REQUIRED`: keeps NPCs silent (no aura/spell) on pattern-required instruments.

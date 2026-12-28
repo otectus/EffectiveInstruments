@@ -15,15 +15,18 @@ public class EIPacketHandler {
     //   "4" — GitHub 1.4.1–1.6.0 (SelectAuraC2SPacket mobile instrument field).
     //   "5" — the published CurseForge 1.6.0 build (file 8387034: SyncAuraDataS2CPacket).
     //         1.7.0 changes every packet shape, so it cannot reuse this string.
-    //   "6" — 1.7.0: server-resolved aura catalog, instrument data sync (durability
-    //         view + server policy), selection modes and results, performance
-    //         status, duet cues, spell status and client presentation preferences.
+    //   "6" — 1.7.0–1.7.2: server-resolved aura catalog, instrument data sync
+    //         (durability view + server policy), selection modes and results,
+    //         performance status, duet cues, spell status and client presentation.
+    //   "7" — 1.8.0: extends SyncAuraCatalogS2CPacket with bounded per-instrument
+    //         melodic activation policy, hint visibility, note domain, and
+    //         visibility-filtered pattern views; extends PerformanceStatusS2CPacket
+    //         with WAITING_PATTERN and PATTERN_UNSUPPORTED phases.
     //
     // Both predicates require EXACT equality: a client and server with different
     // protocol strings cannot connect (Forge rejects the handshake and names the
-    // effectiveinstruments:main channel). A 1.6.x client joining a 1.7.0 server is
-    // refused at login instead of exchanging packets one side cannot decode.
-    public static final String PROTOCOL_VERSION = "6";
+    // effectiveinstruments:main channel).
+    public static final String PROTOCOL_VERSION = "7";
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(EffectiveInstrumentsMod.MODID, "main"),
             () -> PROTOCOL_VERSION,

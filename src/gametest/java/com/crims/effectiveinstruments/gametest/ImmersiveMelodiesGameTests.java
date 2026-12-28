@@ -43,7 +43,9 @@ final class ImmersiveMelodiesGameTests {
                 GameTestSupport.test("im", "autoplay_pause_resume_and_deselect_lifecycle", 200,
                         ImmersiveMelodiesGameTests::autoplayLifecycle),
                 GameTestSupport.test("im", "stationary_precedence_and_offhand_support", 100,
-                        ImmersiveMelodiesGameTests::precedenceAndOffhand)
+                        ImmersiveMelodiesGameTests::precedenceAndOffhand),
+                GameTestSupport.test("im", "melodic_freeplay_tones_autoplay_gate_and_brain_npc", 240,
+                        ImmersiveMelodiesGameTests::melodicFreePlayAutoplayGateAndBrainNpc)
         );
     }
 
@@ -70,7 +72,12 @@ final class ImmersiveMelodiesGameTests {
                     h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null,
                             "quiet browsing must not activate mobile aura");
 
-                    // Now send real IM NoteBroadcastRequest packet handling
+                    // Velocity=0 key release must NEVER count as free-play activity!
+                    new NoteBroadcastRequest(60, 0).handle(p);
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.lastVerifiedFreePlayTick(p.getUUID()) == GameClock.NEVER,
+                            "velocity=0 NoteBroadcastRequest release must not trigger free-play tracking");
+
+                    // Now send real IM NoteBroadcastRequest key press (velocity > 0)
                     new NoteBroadcastRequest(60, 100).handle(p);
                     h.assertTrue(ImmersiveMelodiesAuraHandler.lastVerifiedFreePlayTick(p.getUUID()) != GameClock.NEVER,
                             "NoteBroadcastRequest.handle must trigger free-play tracking");
@@ -161,6 +168,123 @@ final class ImmersiveMelodiesGameTests {
                 .thenExecute(() -> {
                     AuraManager.onInstrumentClose(p);
                     ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    GameTestSupport.logout(p);
+                })
+                .thenSucceed();
+    }
+
+    /**
+     * 1.8.0 IM verification:
+     * 1) Explicit non-default selection ("gale_shock_mobile") sticks across manual/autoplay & reload.
+     * 2) Under PATTERN_SELECTS_AURA + REQUIRE_MANUAL_VERIFIED, autoplay boolean is blocked, while
+     *    manual NoteBroadcastRequest MIDI tones (60=C4, 64=E4, 67=G4 and 67=G4, 63=Eb4, 60=C4)
+     *    select and switch mobile auras cleanly (ignoring velocity=0 releases).
+     * 3) Brain-driven NPC performer (Allay in force_performer tag) holding an autoplaying IM flute
+     *    is discovered by discoverBrainMobileNpcs and buffs allies under default NPC policy.
+     */
+    private static void melodicFreePlayAutoplayGateAndBrainNpc(GameTestHelper h) {
+        ServerPlayer p = player(h, "im-melodic", 0, 0);
+        Item fluteItem = ForgeRegistries.ITEMS.getValue(FLUTE);
+        h.assertTrue(fluteItem != null && fluteItem != Items.AIR, "immersive_melodies:flute missing");
+        ItemStack flute = new ItemStack(fluteItem);
+        p.setItemInHand(InteractionHand.MAIN_HAND, flute);
+
+        net.minecraft.world.entity.animal.allay.Allay brainNpc =
+                GameTestSupport.mob(h, net.minecraft.world.entity.EntityType.ALLAY, 2, 0);
+        ItemStack npcFlute = new ItemStack(fluteItem);
+        npcFlute.getOrCreateTag().putString("melody", "immersive_melodies:test_melody");
+        npcFlute.getOrCreateTag().putBoolean("playing", true);
+        brainNpc.setItemInHand(InteractionHand.MAIN_HAND, npcFlute);
+
+        // First verify explicit non-default selection ("gale_shock_mobile") in LEGACY_ACTIVITY mode
+        com.crims.effectiveinstruments.aura.AuraSelections.get(p.getServer()).set(
+                p.getUUID(), com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE,
+                com.crims.effectiveinstruments.aura.AuraSelections.Choice.explicit("gale_shock_mobile"));
+        ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+        new NoteBroadcastRequest(60, 100).handle(p);
+
+        h.startSequence()
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null && "gale_shock_mobile".equals(view.auraId()),
+                            "explicit non-default IM selection did not activate gale_shock_mobile");
+                })
+                .thenWaitUntil(() -> h.assertTrue(ImmersiveMelodiesAuraHandler.isMobileNpcActive(brainNpc.getUUID()),
+                        "Brain-driven NPC holding playing IM flute was not discovered by discoverBrainMobileNpcs"))
+                .thenExecute(() -> {
+                    // Enable PATTERN_SELECTS_AURA on flute: C4-E4-G4 -> windstep_mobile, G4-D#4-C4 -> gale_shock_mobile
+                    try {
+                        com.google.gson.JsonObject row = new com.google.gson.JsonObject();
+                        row.addProperty("default", "windstep_mobile");
+                        com.google.gson.JsonArray allowed = new com.google.gson.JsonArray();
+                        allowed.add("windstep_mobile");
+                        allowed.add("gale_shock_mobile");
+                        row.add("allowed", allowed);
+                        row.addProperty("activationPolicy", "PATTERN_SELECTS_AURA");
+                        com.google.gson.JsonObject pats = new com.google.gson.JsonObject();
+                        com.google.gson.JsonArray p1 = new com.google.gson.JsonArray();
+                        p1.add("C4"); p1.add("E4"); p1.add("G4");
+                        pats.add("windstep_mobile", p1);
+                        com.google.gson.JsonArray p2 = new com.google.gson.JsonArray();
+                        p2.add("G4"); p2.add("Eb4"); p2.add("C4");
+                        pats.add("gale_shock_mobile", p2);
+                        row.add("patterns", pats);
+                        com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                                com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE.toString(), row, "gametest");
+                        com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                                com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
+                    } catch (java.io.IOException e) {
+                        throw new AssertionError(e);
+                    }
+                    // Turn on autoplay ONLY (no manual notes): REQUIRE_MANUAL_VERIFIED must withhold activation!
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    flute.getOrCreateTag().putString("melody", "immersive_melodies:test_melody");
+                    flute.getOrCreateTag().putBoolean("playing", true);
+                })
+                .thenExecuteAfter(25, () -> {
+                    var st = ImmersiveMelodiesAuraHandler.status(p.getUUID(), h.getLevel().getGameTime());
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null
+                                    && st != null && st.unverifiedBlocked(),
+                            "autoplay boolean must be blocked when pattern invocation is required");
+                    // Stop autoplay, open manual free-play screen, play C4 (60) -> release (64,0) -> E4 (64) -> G4 (67) across distinct ticks
+                    flute.getOrCreateTag().remove("melody");
+                    flute.getOrCreateTag().putBoolean("playing", false);
+                    ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+                    new NoteBroadcastRequest(60, 100).handle(p);
+                    new NoteBroadcastRequest(64, 0).handle(p); // release ignored
+                })
+                .thenExecuteAfter(1, () -> {
+                    new NoteBroadcastRequest(64, 100).handle(p);
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null,
+                            "partial 2/3 manual IM sequence must not activate early");
+                })
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(67, 100).handle(p))
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null && "windstep_mobile".equals(view.auraId()),
+                            "manual C4-E4-G4 sequence did not select windstep_mobile");
+                })
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(67, 100).handle(p))
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(63, 100).handle(p))
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(60, 100).handle(p))
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null && "gale_shock_mobile".equals(view.auraId()),
+                            "manual G4-Eb4-C4 sequence did not switch to gale_shock_mobile");
+                })
+                .thenExecute(() -> {
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(brainNpc.getUUID());
+                    brainNpc.discard();
+                    com.crims.effectiveinstruments.aura.AuraSelections.get(p.getServer()).set(
+                            p.getUUID(), com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE,
+                            com.crims.effectiveinstruments.aura.AuraSelections.Choice.DEFAULT);
+                    try {
+                        com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                                com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE.toString(), null, "cleanup");
+                    } catch (java.io.IOException ignored) {}
+                    com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                            com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
                     GameTestSupport.logout(p);
                 })
                 .thenSucceed();

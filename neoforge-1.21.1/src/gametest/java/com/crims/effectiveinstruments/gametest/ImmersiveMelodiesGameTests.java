@@ -43,7 +43,9 @@ final class ImmersiveMelodiesGameTests {
                 GameTestSupport.test("im", "autoplay_pause_resume_and_deselect_lifecycle", 200,
                         ImmersiveMelodiesGameTests::autoplayLifecycle),
                 GameTestSupport.test("im", "stationary_precedence_and_offhand_support", 100,
-                        ImmersiveMelodiesGameTests::precedenceAndOffhand)
+                        ImmersiveMelodiesGameTests::precedenceAndOffhand),
+                GameTestSupport.test("im", "melodic_freeplay_tones_autoplay_gate_and_brain_npc", 240,
+                        ImmersiveMelodiesGameTests::melodicFreePlayAutoplayGateAndBrainNpc)
         );
     }
 
@@ -69,6 +71,10 @@ final class ImmersiveMelodiesGameTests {
                             "quiet browsing must not wear flute");
                     h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null,
                             "quiet browsing must not activate mobile aura");
+
+                    new NoteBroadcastRequest(60, 0).handle(p);
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.lastVerifiedFreePlayTick(p.getUUID()) == GameClock.NEVER,
+                            "velocity=0 NoteBroadcastRequest release must not trigger free-play tracking");
 
                     // Now send real IM NoteBroadcastRequest packet handling
                     new NoteBroadcastRequest(60, 100).handle(p);
@@ -160,6 +166,109 @@ final class ImmersiveMelodiesGameTests {
                 .thenExecute(() -> {
                     AuraManager.onInstrumentClose(p);
                     ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    GameTestSupport.logout(p);
+                })
+                .thenSucceed();
+    }
+
+    private static void melodicFreePlayAutoplayGateAndBrainNpc(GameTestHelper h) {
+        ServerPlayer p = player(h, "im-melodic", 0, 0);
+        Item fluteItem = BuiltInRegistries.ITEM.getOptional(FLUTE).orElse(null);
+        h.assertTrue(fluteItem != null && fluteItem != Items.AIR, "immersive_melodies:flute missing");
+        ItemStack flute = new ItemStack(fluteItem);
+        p.setItemInHand(InteractionHand.MAIN_HAND, flute);
+
+        var brainNpc = GameTestSupport.mob(h, net.minecraft.world.entity.EntityType.ALLAY, 2, 0);
+        ItemStack npcFlute = new ItemStack(fluteItem);
+        npcFlute.set(InstrumentItem.MELODY, ResourceLocation.fromNamespaceAndPath("immersive_melodies", "test_melody"));
+        npcFlute.set(InstrumentItem.PLAYING, true);
+        brainNpc.setItemInHand(InteractionHand.MAIN_HAND, npcFlute);
+
+        com.crims.effectiveinstruments.aura.AuraSelections.get(p.getServer()).set(
+                p.getUUID(), com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE,
+                com.crims.effectiveinstruments.aura.AuraSelections.Choice.explicit("gale_shock_mobile"));
+        ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+        new NoteBroadcastRequest(60, 100).handle(p);
+
+        h.startSequence()
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null && "gale_shock_mobile".equals(view.auraId()),
+                            "explicit non-default IM selection did not activate gale_shock_mobile");
+                })
+                .thenWaitUntil(() -> h.assertTrue(ImmersiveMelodiesAuraHandler.isMobileNpcActive(brainNpc.getUUID()),
+                        "Brain-driven NPC holding playing IM flute was not discovered by discoverBrainMobileNpcs"))
+                .thenExecute(() -> {
+                    try {
+                        com.google.gson.JsonObject row = new com.google.gson.JsonObject();
+                        row.addProperty("default", "windstep_mobile");
+                        com.google.gson.JsonArray allowed = new com.google.gson.JsonArray();
+                        allowed.add("windstep_mobile");
+                        allowed.add("gale_shock_mobile");
+                        row.add("allowed", allowed);
+                        row.addProperty("activationPolicy", "PATTERN_SELECTS_AURA");
+                        com.google.gson.JsonObject pats = new com.google.gson.JsonObject();
+                        com.google.gson.JsonArray p1 = new com.google.gson.JsonArray();
+                        p1.add("C4"); p1.add("E4"); p1.add("G4");
+                        pats.add("windstep_mobile", p1);
+                        com.google.gson.JsonArray p2 = new com.google.gson.JsonArray();
+                        p2.add("G4"); p2.add("Eb4"); p2.add("C4");
+                        pats.add("gale_shock_mobile", p2);
+                        row.add("patterns", pats);
+                        com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                                com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE.toString(), row, "gametest");
+                        com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                                com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
+                    } catch (java.io.IOException e) {
+                        throw new AssertionError(e);
+                    }
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    flute.set(InstrumentItem.MELODY, ResourceLocation.fromNamespaceAndPath("immersive_melodies", "test_melody"));
+                    flute.set(InstrumentItem.PLAYING, true);
+                })
+                .thenExecuteAfter(25, () -> {
+                    var st = ImmersiveMelodiesAuraHandler.status(p.getUUID(), h.getLevel().getGameTime());
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null
+                                    && st != null && st.unverifiedBlocked(),
+                            "autoplay boolean must be blocked when pattern invocation is required");
+                    flute.remove(InstrumentItem.MELODY);
+                    flute.set(InstrumentItem.PLAYING, false);
+                    ImmersiveMelodiesAuraHandler.onScreenOpened(p, FLUTE);
+                    new NoteBroadcastRequest(60, 100).handle(p);
+                    new NoteBroadcastRequest(64, 0).handle(p);
+                })
+                .thenExecuteAfter(1, () -> {
+                    new NoteBroadcastRequest(64, 100).handle(p);
+                    h.assertTrue(ImmersiveMelodiesAuraHandler.getView(p.getUUID()) == null,
+                            "partial 2/3 manual IM sequence must not activate early");
+                })
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(67, 100).handle(p))
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null && "windstep_mobile".equals(view.auraId()),
+                            "manual C4-E4-G4 sequence did not select windstep_mobile");
+                })
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(67, 100).handle(p))
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(63, 100).handle(p))
+                .thenExecuteAfter(1, () -> new NoteBroadcastRequest(60, 100).handle(p))
+                .thenWaitUntil(() -> {
+                    var view = ImmersiveMelodiesAuraHandler.getView(p.getUUID());
+                    h.assertTrue(view != null && "gale_shock_mobile".equals(view.auraId()),
+                            "manual G4-Eb4-C4 sequence did not switch to gale_shock_mobile");
+                })
+                .thenExecute(() -> {
+                    ImmersiveMelodiesAuraHandler.onScreenClosed(p, FLUTE);
+                    ImmersiveMelodiesAuraHandler.unregisterActiveMobileNpc(brainNpc.getUUID());
+                    brainNpc.discard();
+                    com.crims.effectiveinstruments.aura.AuraSelections.get(p.getServer()).set(
+                            p.getUUID(), com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE,
+                            com.crims.effectiveinstruments.aura.AuraSelections.Choice.DEFAULT);
+                    try {
+                        com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                                com.crims.effectiveinstruments.aura.BuffTier.MOBILE, FLUTE.toString(), null, "cleanup");
+                    } catch (java.io.IOException ignored) {}
+                    com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                            com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
                     GameTestSupport.logout(p);
                 })
                 .thenSucceed();

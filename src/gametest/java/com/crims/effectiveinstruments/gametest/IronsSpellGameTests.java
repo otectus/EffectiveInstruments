@@ -118,7 +118,9 @@ final class IronsSpellGameTests {
                 ironTest("mana_and_instrument_requires_and_consumes_native_mana", 300,
                         IronsSpellGameTests::manaAndInstrumentMode),
                 ironTest("summon_owner_provider_resolves_owner", 40,
-                        IronsSpellGameTests::summonOwnerProvider)
+                        IronsSpellGameTests::summonOwnerProvider),
+                ironTest("melodic_pattern_authorizes_spell_warmup_and_respects_cooldown", 360,
+                        IronsSpellGameTests::melodicPatternSpellWarmupAndCooldown)
         ));
         if (ModList.get().isLoaded("evenmoreinstruments")) {
             tests.add(ironTest("placed_koto_casts_native_spell", 300,
@@ -654,6 +656,149 @@ final class IronsSpellGameTests {
         summon.discard();
         GameTestSupport.logout(owner);
         h.succeed();
+    }
+
+    /**
+     * 1.8.0 Iron's Spells + Melodic Invocation:
+     * Partial notes never start warmup or cast; pattern completion enters native warmup (no
+     * instant free cast on the matching tick), commits once after warmup, consumes PER_INVOCATION
+     * latch, and repeating the pattern during cooldown never double-casts or resets debt.
+     */
+    private static void melodicPatternSpellWarmupAndCooldown(GameTestHelper h) {
+        ServerPlayer musician = player(h, "ei-melodic-spell", 0, 0);
+        Vindicator foe = mob(h, EntityType.VINDICATOR, 3, 0);
+        MobEffect chilled = effect("irons_spellbooks:chilled");
+        ResourceLocation lyreId = new ResourceLocation(WINDSONG);
+        Item lyreItem = ForgeRegistries.ITEMS.getValue(lyreId);
+        h.assertTrue(lyreItem != null && lyreItem != Items.AIR, "missing windsong_lyre");
+        musician.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(lyreItem));
+
+        Runnable cleanup = () -> {
+            AuraManager.onInstrumentClose(musician);
+            try {
+                com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                        com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, WINDSONG, null, "cleanup");
+            } catch (java.io.IOException ignored) {}
+            com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                    com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
+            GameTestSupport.logout(musician);
+        };
+
+        try {
+            com.google.gson.JsonObject row = new com.google.gson.JsonObject();
+            row.addProperty("default", "zephyrs_blessing");
+            com.google.gson.JsonArray allowed = new com.google.gson.JsonArray();
+            allowed.add("zephyrs_blessing");
+            allowed.add("zephyrs_wrath");
+            row.add("allowed", allowed);
+            row.addProperty("activationPolicy", "SELECTED_PATTERN");
+            row.addProperty("latchScope", "PER_INVOCATION");
+            com.google.gson.JsonObject pats = new com.google.gson.JsonObject();
+            com.google.gson.JsonArray bSeq = new com.google.gson.JsonArray();
+            bSeq.add("L2"); bSeq.add("M4"); bSeq.add("H6");
+            pats.add("zephyrs_blessing", bSeq);
+            com.google.gson.JsonArray seq = new com.google.gson.JsonArray();
+            seq.add("L1"); seq.add("M3"); seq.add("H5");
+            pats.add("zephyrs_wrath", seq);
+            row.add("patterns", pats);
+            com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                    com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, WINDSONG, row, "gametest");
+            com.crims.effectiveinstruments.aura.AuraRegistry.rebuild(
+                    com.crims.effectiveinstruments.aura.AuraRegistry.ChangeReason.RELOAD);
+            var resolved = com.crims.effectiveinstruments.aura.AuraRegistry.resolvedPatterns(
+                    com.crims.effectiveinstruments.aura.BuffTier.STATIONARY, lyreId);
+            h.assertTrue(resolved.policy() == com.crims.effectiveinstruments.melody.ActivationPolicy.SELECTED_PATTERN
+                            && resolved.latchScope() == com.crims.effectiveinstruments.melody.PatternLatchScope.PER_INVOCATION,
+                    "SELECTED_PATTERN + PER_INVOCATION override did not apply");
+        } catch (RuntimeException | Error | java.io.IOException e) {
+            cleanup.run();
+            throw new AssertionError(e);
+        }
+
+        AuraManager.onInstrumentOpen(musician, new InstrumentSession(
+                lyreId, InteractionHand.MAIN_HAND, null, musician.level().dimension()));
+        AuraManager.selectStationary(musician, lyreId, AuraSelections.Choice.explicit("zephyrs_wrath"));
+
+        // Sustain incomplete note "L1" for 35 ticks (>20t warmup): LEGACY_ACTIVITY would cast here,
+        // whereas SELECTED_PATTERN must keep preCasts == 0 and casts == 0.
+        boolean[] sustainNotes = {true};
+        long[] suppressTick = {-1L};
+        long start = h.getTick();
+        h.onEachTick(() -> {
+            if (sustainNotes[0] && h.getTick() != suppressTick[0]
+                    && (h.getTick() - start) % Performance.NOTE_EVERY_TICKS == 0) {
+                StationaryInstrumentNoteService.processPlayedNote(musician, lyreId, InteractionHand.MAIN_HAND, null,
+                        StationaryInstrumentNoteService.NotePhase.TAP,
+                        com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "L1");
+            }
+            GameTestSupport.drainPackets();
+            h.assertTrue(CastEvents.casts(musician) <= 1, "repeated pattern bypassed native spell cooldown");
+        });
+
+        h.startSequence()
+                .thenExecuteAfter(35, () -> {
+                    sustainNotes[0] = false;
+                    if (CastEvents.preCasts(musician) != 0 || CastEvents.casts(musician) != 0) {
+                        cleanup.run();
+                        h.fail("incomplete notes started warmup or cast a spell");
+                    }
+                })
+                .thenExecuteAfter(1, () -> StationaryInstrumentNoteService.processPlayedNote(
+                        musician, lyreId, InteractionHand.MAIN_HAND, null,
+                        StationaryInstrumentNoteService.NotePhase.TAP,
+                        com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "L1"))
+                .thenExecuteAfter(1, () -> StationaryInstrumentNoteService.processPlayedNote(
+                        musician, lyreId, InteractionHand.MAIN_HAND, null,
+                        StationaryInstrumentNoteService.NotePhase.TAP,
+                        com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "M3"))
+                .thenExecuteAfter(1, () -> {
+                    // Complete H5: enters warmup, MUST NOT cast instantaneously on the matching note!
+                    StationaryInstrumentNoteService.processPlayedNote(musician, lyreId, InteractionHand.MAIN_HAND, null,
+                            StationaryInstrumentNoteService.NotePhase.TAP,
+                            com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "H5");
+                    if (CastEvents.casts(musician) != 0) {
+                        cleanup.run();
+                        h.fail("pattern completion must enter scheduler warmup, never cast instantaneously");
+                    }
+                    suppressTick[0] = h.getTick();
+                    sustainNotes[0] = true;
+                })
+                .thenWaitUntil(() -> h.assertTrue(CastEvents.casts(musician) == 1 && foe.hasEffect(chilled),
+                        "pattern-authorized warmup never committed Frostwave"))
+                .thenExecute(() -> {
+                    sustainNotes[0] = false;
+                    // PER_INVOCATION latch must have cleared active authorization after the single commit!
+                    AuraManager.PlayerAuraState st = AuraManager.getState(musician.getUUID());
+                    if (st == null || st.getActiveAuraId() != null) {
+                        cleanup.run();
+                        h.fail("PER_INVOCATION latch must expire authorization after one committed spell");
+                    }
+                })
+                // Replay full pattern L1 -> M3 -> H5 across distinct ticks inside cooldown: must not double-cast!
+                .thenExecuteAfter(1, () -> StationaryInstrumentNoteService.processPlayedNote(
+                        musician, lyreId, InteractionHand.MAIN_HAND, null,
+                        StationaryInstrumentNoteService.NotePhase.TAP,
+                        com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "L1"))
+                .thenExecuteAfter(1, () -> StationaryInstrumentNoteService.processPlayedNote(
+                        musician, lyreId, InteractionHand.MAIN_HAND, null,
+                        StationaryInstrumentNoteService.NotePhase.TAP,
+                        com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "M3"))
+                .thenExecuteAfter(1, () -> {
+                    StationaryInstrumentNoteService.processPlayedNote(
+                            musician, lyreId, InteractionHand.MAIN_HAND, null,
+                            StationaryInstrumentNoteService.NotePhase.TAP,
+                            com.crims.effectiveinstruments.melody.NoteIdentityCapability.NOTE_IDENTITY_VERIFIED, "H5");
+                    suppressTick[0] = h.getTick();
+                    sustainNotes[0] = true;
+                })
+                .thenIdle(50)
+                .thenExecute(() -> {
+                    sustainNotes[0] = false;
+                    boolean ok = CastEvents.casts(musician) == 1;
+                    cleanup.run();
+                    h.assertTrue(ok, "re-matching pattern inside spell cooldown cast a second spell");
+                })
+                .thenSucceed();
     }
 
     /** Counts cast events per caster: Iron's player events and EI's NPC event. */

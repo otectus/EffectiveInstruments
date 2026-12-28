@@ -164,6 +164,14 @@ public class EIServerConfig {
     // [npcs.pehkui] — Phase 5 library hook.
     public static final ModConfigSpec.BooleanValue NPCS_PEHKUI_RESPECT_SCALE_FOR_RADIUS;
 
+    // 1.8.0: Melodic Aura Invocation (opt-in note-order invocation).
+    public static final ModConfigSpec.EnumValue<com.crims.effectiveinstruments.melody.ActivationPolicy> MELODIC_DEFAULT_ACTIVATION_POLICY;
+    public static final ModConfigSpec.EnumValue<com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy> MELODIC_UNVERIFIED_BACKEND_POLICY;
+    public static final ModConfigSpec.EnumValue<com.crims.effectiveinstruments.melody.NpcPatternPolicy> MELODIC_NPC_PATTERN_POLICY;
+    public static final ModConfigSpec.EnumValue<com.crims.effectiveinstruments.melody.HintVisibility> MELODIC_DEFAULT_HINT_VISIBILITY;
+    public static final ModConfigSpec.IntValue MELODIC_PATTERN_INACTIVITY_RESET_TICKS;
+    public static final ModConfigSpec.IntValue MELODIC_DEFAULT_GENERATED_LENGTH;
+
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
 
@@ -649,6 +657,51 @@ public class EIServerConfig {
 
         builder.pop(); // npcs
 
+        // 1.8.0: Opt-in note-order invocation.
+        builder.comment(
+                        "Melodic Aura Invocation (1.8.0): optional note-order invocation for instrument auras and",
+                        "musical spells. Graded strictly on note order, never rhythmic tempo. Untouched installs",
+                        "default to LEGACY_ACTIVITY so 1.7.x choose-and-play behavior stays unchanged unless a",
+                        "server or modpack opts in globally here or per instrument in mapping data.")
+                .push("melodicInvocation");
+        MELODIC_DEFAULT_ACTIVATION_POLICY = builder
+                .comment(
+                        "Default invocation policy for instruments that do not declare their own activationPolicy:",
+                        "LEGACY_ACTIVITY:      (default) 1.7.x sliding-window note activity / playback activation.",
+                        "SELECTED_PATTERN:     choose an allowed aura as usual, then play its ordered note pattern.",
+                        "PATTERN_SELECTS_AURA: playing an allowed aura's ordered note pattern selects and authorizes it.")
+                .defineEnum("defaultActivationPolicy", com.crims.effectiveinstruments.melody.ActivationPolicy.LEGACY_ACTIVITY);
+        MELODIC_UNVERIFIED_BACKEND_POLICY = builder
+                .comment(
+                        "Behavior when an instrument requires a pattern on an activity-only path without server-verified",
+                        "note identity (for example client-driven Immersive Melodies autoplay or legacy count-only API):",
+                        "REQUIRE_MANUAL_VERIFIED: (default) withhold magical activation until manual verified notes are played.",
+                        "LEGACY_FALLBACK:         allow activity-only paths to activate the saved/default aura without switching.")
+                .defineEnum("unverifiedBackendPolicy", com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy.REQUIRE_MANUAL_VERIFIED);
+        MELODIC_NPC_PATTERN_POLICY = builder
+                .comment(
+                        "How NPC bards behave when holding an instrument whose effective policy requires a pattern:",
+                        "LEGACY_AUTOMATIC:         (default) NPCs continue normal automatic performance.",
+                        "REQUIRE_VERIFIED_EMITTER: NPCs only activate pattern instruments via a verified note emitter.",
+                        "QUIET_WHEN_REQUIRED:      NPCs remain quiet when holding a pattern-required instrument.")
+                .defineEnum("npcPatternPolicy", com.crims.effectiveinstruments.melody.NpcPatternPolicy.LEGACY_AUTOMATIC);
+        MELODIC_DEFAULT_HINT_VISIBILITY = builder
+                .comment(
+                        "Default client pattern hint visibility when an instrument mapping omits hintVisibility:",
+                        "FULL:          sync and display canonical note tokens and per-note progress.",
+                        "PROGRESS_ONLY: omit note tokens from client sync; show step progress only.",
+                        "HIDDEN:        omit both note tokens and partial step counts until completion.")
+                .defineEnum("defaultHintVisibility", com.crims.effectiveinstruments.melody.HintVisibility.FULL);
+        MELODIC_PATTERN_INACTIVITY_RESET_TICKS = builder
+                .comment(
+                        "Ticks of silence before an unfinished partial note sequence expires (200 ticks = 10 seconds).",
+                        "Players can pause freely between notes up to this limit without tempo grading.")
+                .defineInRange("patternInactivityResetTicks", 200, 40, 1200);
+        MELODIC_DEFAULT_GENERATED_LENGTH = builder
+                .comment("Default note count for deterministically generated world-seeded patterns (2..12).")
+                .defineInRange("defaultGeneratedLength", 5, 2, 12);
+        builder.pop(); // melodicInvocation
+
         SPEC = builder.build();
     }
 
@@ -686,6 +739,30 @@ public class EIServerConfig {
     /** {@link #ENABLED} (the aura master switch) or true when not loaded. */
     public static boolean aurasEnabledSafe() {
         return safe(ENABLED, true);
+    }
+
+    public static com.crims.effectiveinstruments.melody.ActivationPolicy defaultActivationPolicySafe() {
+        return safe(MELODIC_DEFAULT_ACTIVATION_POLICY, com.crims.effectiveinstruments.melody.ActivationPolicy.LEGACY_ACTIVITY);
+    }
+
+    public static com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy unverifiedBackendPolicySafe() {
+        return safe(MELODIC_UNVERIFIED_BACKEND_POLICY, com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy.REQUIRE_MANUAL_VERIFIED);
+    }
+
+    public static com.crims.effectiveinstruments.melody.NpcPatternPolicy npcPatternPolicySafe() {
+        return safe(MELODIC_NPC_PATTERN_POLICY, com.crims.effectiveinstruments.melody.NpcPatternPolicy.LEGACY_AUTOMATIC);
+    }
+
+    public static com.crims.effectiveinstruments.melody.HintVisibility defaultHintVisibilitySafe() {
+        return safe(MELODIC_DEFAULT_HINT_VISIBILITY, com.crims.effectiveinstruments.melody.HintVisibility.FULL);
+    }
+
+    public static int patternInactivityResetTicksSafe() {
+        return safe(MELODIC_PATTERN_INACTIVITY_RESET_TICKS, 200);
+    }
+
+    public static int defaultGeneratedLengthSafe() {
+        return safe(MELODIC_DEFAULT_GENERATED_LENGTH, 5);
     }
 
     /** Read a config value, or {@code fallback} when the SERVER spec is not loaded. */

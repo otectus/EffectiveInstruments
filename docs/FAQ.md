@@ -11,8 +11,14 @@ Effective Instruments adds no craftable instruments of its own. Install **Genshi
 3. Check the selector in the top-right corner — if `∅` (**Off / practice**) is selected, switch back to `D` (**Default**) or an aura tile.
 4. If playing a **placed** Keyboard or Koto, stay within `8` blocks of it.
 
-**Can `1.6.x` clients join a `1.7.x` server (or can vanilla clients join without the mod)?**
-No. Effective Instruments `1.7.0` and `1.7.1` use network protocol **6**, which requires both client and server to run protocol **6** on the same Minecraft/loader target.
+**Can `1.6.x` or `1.7.x` clients join a `1.8.0` server (or can vanilla clients join without the mod)?**
+No. Effective Instruments `1.8.0` uses network protocol **7** (`1.7.0`–`1.7.2` used protocol **6**), so both client and server must run `1.8.0` on the same Minecraft/loader target. Existing `1.7.x` worlds, configs, operator overrides, and saved aura choices upgrade automatically without changes.
+
+**Why does my instrument say "Play pattern — ..." or "Manual verified notes required for pattern invocation"?**
+The server or modpack enabled `1.8.0` **Melodic Aura Invocation** (`SELECTED_PATTERN` or `PATTERN_SELECTS_AURA`) on that instrument:
+- Play the notes in the listed **order** using the instrument's normal note keys (rhythm/tempo is not graded; pauses up to `patternInactivityResetTicks` are fine). Run `/effectiveinstruments aura guide` while holding the instrument to view learnable pattern hints when `hintVisibility` allows.
+- On **Immersive Melodies**, autoplay (`playing=true`) only reports playback activity, not verified player-performed note sequences, so `REQUIRE_MANUAL_VERIFIED` requires playing manual notes on the IM keyboard.
+- Switch the selector to `∅` (**Off**) whenever you want to practice melodies freely without triggering auras or spells. Operators can revert an instrument to default activity mode via `/effectiveinstruments mapping edit <tier> <instrument>`, `/effectiveinstruments mapping policy LEGACY_ACTIVITY` (or `default`), and `/effectiveinstruments mapping apply`.
 
 ## Auras, targeting, and overlapping songs
 

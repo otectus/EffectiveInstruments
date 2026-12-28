@@ -34,7 +34,7 @@ All 84 shipped auras resolve to one of eight reviewed area spells at spell level
 
 ## How musical spellcasting works
 
-1. **Activity input:** Stationary note taps/attacks (chords in the same tick count once) or verified Immersive Melodies playback (autoplay or server-received free-play notes) drive the scheduler. Opening an instrument without playing never casts.
+1. **Activity input & optional melodic authorization (`1.8.0+`):** Stationary note taps/attacks (chords in the same tick count once) or verified Immersive Melodies playback (autoplay or server-received free-play notes) drive the scheduler. When an instrument opts into `SELECTED_PATTERN` or `PATTERN_SELECTS_AURA`, completing the required note sequence authorizes entry into warmup (`SESSION` latch sustains normal warmup/cooldown casts while notes continue; `PER_INVOCATION` requires re-playing the sequence for each committed cast) — partial notes never start warmup, and repeating a pattern never casts instantaneously, queues multiple casts, or bypasses shared spell cooldowns or mana checks. Opening an instrument without playing never casts.
 2. **Warmup:** Music must remain active for `max(minimumPerformanceWarmupTicks [20], spell.getEffectiveCastTime)` ticks before the first commit.
 3. **Commit budget:** Up to `maxSpellCommitsPerLevelTick` (default `8`) musical casts commit per dimension per tick, ordered fairly by wait time. Over-budget casts wait for the next tick without replaying bursts after lag.
 4. **Cooldowns:** After committing, the performer waits out the longest of:

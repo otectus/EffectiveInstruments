@@ -1,16 +1,21 @@
 package com.crims.effectiveinstruments.client.widget;
 
 import com.crims.effectiveinstruments.aura.AuraPreset;
+import com.crims.effectiveinstruments.aura.BuffTier;
 import com.crims.effectiveinstruments.client.ClientAuraCatalog;
+import com.crims.effectiveinstruments.melody.ActivationPolicy;
+import com.crims.effectiveinstruments.melody.HintVisibility;
 import com.crims.effectiveinstruments.network.packet.SyncAuraCatalogS2CPacket;
 import com.crims.effectiveinstruments.spell.SpellAvailability;
 import com.crims.effectiveinstruments.spell.SpellResourceMode;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 
+import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -18,15 +23,17 @@ import java.util.Optional;
 
 /**
  * Tooltip text for one aura button, shared by the stationary selector and the
- * Immersive Melodies overlay. Spell auras show "Musical Name — Spell", what the
- * spell actually does, its native timing and area, its cost, availability, and
- * the persistence caveats (native buffs outlive the song; placed circles stay
- * where they were cast).
+ * Immersive Melodies overlay. Includes 1.8.0 melodic pattern invocation hints
+ * filtered by server {@link HintVisibility}.
  */
 @OnlyIn(Dist.CLIENT)
 public final class AuraTooltip {
 
     public static List<Component> lines(AuraPreset preset) {
+        return lines(preset, null, null);
+    }
+
+    public static List<Component> lines(AuraPreset preset, @Nullable BuffTier tier, @Nullable ResourceLocation instrumentId) {
         List<Component> lines = new ArrayList<>();
         Optional<ClientAuraCatalog.Entry> entry = ClientAuraCatalog.entry(preset.id());
         SyncAuraCatalogS2CPacket.SpellView spell = entry.map(ClientAuraCatalog.Entry::spell).orElse(null);
@@ -38,6 +45,10 @@ public final class AuraTooltip {
         }
         String desc = preset.description().getString();
         if (!desc.isEmpty()) lines.add(preset.description().copy().withStyle(ChatFormatting.WHITE));
+
+        if (tier != null && instrumentId != null) {
+            appendPatternTooltip(lines, tier, instrumentId, preset.id());
+        }
 
         if (isSpell) {
             SpellAvailability availability = entry.map(ClientAuraCatalog.Entry::availability)
@@ -79,6 +90,28 @@ public final class AuraTooltip {
             }
         }
         return lines;
+    }
+
+    static void appendPatternTooltip(List<Component> lines, BuffTier tier,
+                                     ResourceLocation instrumentId, String auraId) {
+        ActivationPolicy pol = ClientAuraCatalog.activationPolicy(tier, instrumentId);
+        if (!pol.requiresPattern()) return;
+        String modeKey = pol == ActivationPolicy.PATTERN_SELECTS_AURA
+                ? "tooltip.effectiveinstruments.pattern.policy_selects"
+                : "tooltip.effectiveinstruments.pattern.policy_selected";
+        lines.add(Component.translatable(modeKey).withStyle(ChatFormatting.DARK_AQUA));
+        HintVisibility vis = ClientAuraCatalog.hintVisibility(tier, instrumentId);
+        SyncAuraCatalogS2CPacket.PatternView pv = ClientAuraCatalog.pattern(tier, instrumentId, auraId);
+        if (vis == HintVisibility.FULL && pv != null && !pv.notes().isEmpty()) {
+            lines.add(Component.translatable("tooltip.effectiveinstruments.pattern.notes",
+                    pv.notes().size(), String.join(" → ", pv.notes())).withStyle(ChatFormatting.AQUA));
+        } else if (vis == HintVisibility.PROGRESS_ONLY && pv != null && pv.length() > 0) {
+            lines.add(Component.translatable("tooltip.effectiveinstruments.pattern.progress_only",
+                    pv.length()).withStyle(ChatFormatting.AQUA));
+        } else if (vis == HintVisibility.HIDDEN) {
+            lines.add(Component.translatable("tooltip.effectiveinstruments.pattern.hidden")
+                    .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.ITALIC));
+        }
     }
 
     /** "Musical Name — Spell" for spell auras, the musical name otherwise. */

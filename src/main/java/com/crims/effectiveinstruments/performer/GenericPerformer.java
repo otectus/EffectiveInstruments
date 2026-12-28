@@ -97,6 +97,11 @@ public final class GenericPerformer implements IAuraPerformer {
     }
 
     @Override public Optional<ResourceLocation> selectedAuraId() {
+        if (tier == PerformerTier.MOBILE) {
+            var mobView = com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.getView(mob.getUUID());
+            return mobView == null ? Optional.empty()
+                    : Optional.of(new ResourceLocation(EffectiveInstrumentsMod.MODID, mobView.auraId()));
+        }
         AuraManager.PlayerAuraState state = AuraManager.getState(mob.getUUID());
         AuraPreset preset = state == null ? null : state.getSelectedAura();
         return preset == null ? Optional.empty()

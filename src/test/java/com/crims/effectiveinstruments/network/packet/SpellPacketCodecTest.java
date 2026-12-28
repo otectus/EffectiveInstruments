@@ -79,9 +79,34 @@ class SpellPacketCodecTest {
         buf.writeBoolean(false);
         buf.writeUtf("", 64);
         buf.writeUtf("", 128);
+        buf.writeByte(0);
+        buf.writeByte(0);
         buf.writeVarInt(SyncAuraCatalogS2CPacket.MAX_ENTRIES + 1);
         assertThrows(DecoderException.class, () -> SyncAuraCatalogS2CPacket.decode(buf));
         assertThrows(DecoderException.class, () -> SyncAuraCatalogS2CPacket.boundedCount(-1, 10, "x"));
+
+        // Oversized per-instrument pattern count must also throw DecoderException.
+        FriendlyByteBuf pBuf = new FriendlyByteBuf(Unpooled.buffer());
+        pBuf.writeVarLong(1);
+        pBuf.writeByte(0);
+        pBuf.writeByte(0);
+        pBuf.writeBoolean(false);
+        pBuf.writeBoolean(false);
+        pBuf.writeUtf("", 64);
+        pBuf.writeUtf("", 128);
+        pBuf.writeByte(0);
+        pBuf.writeByte(0);
+        pBuf.writeVarInt(0); // 0 entries
+        pBuf.writeVarInt(1); // 1 stationary mapping
+        pBuf.writeResourceLocation(new ResourceLocation("genshinstrument", "windsong_lyre"));
+        pBuf.writeUtf("zephyrs_blessing", 64);
+        pBuf.writeVarInt(1);
+        pBuf.writeUtf("zephyrs_blessing", 64);
+        pBuf.writeByte(0);
+        pBuf.writeByte(0);
+        pBuf.writeUtf("grid_3x7", 64);
+        pBuf.writeVarInt(SyncAuraCatalogS2CPacket.MAX_PATTERNS + 1);
+        assertThrows(DecoderException.class, () -> SyncAuraCatalogS2CPacket.decode(pBuf));
     }
 
     @Test
@@ -138,5 +163,50 @@ class SpellPacketCodecTest {
         assertEquals(true, back.rejected);
         assertEquals(42L, back.revision);
         assertEquals("genshinstrument:windsong_lyre", String.valueOf(back.instrumentId));
+    }
+
+    @Test
+    void protocol7PatternCatalogAndStatusPhasesRoundTripAndEnforceBounds() {
+        SyncAuraCatalogS2CPacket.PatternView fullPat = new SyncAuraCatalogS2CPacket.PatternView(
+                "zephyrs_blessing", 5, List.of("M1", "M3", "M5", "H1", "M5"));
+        SyncAuraCatalogS2CPacket.PatternView memPat = new SyncAuraCatalogS2CPacket.PatternView(
+                "zephyrs_wrath", 5, List.of());
+        SyncAuraCatalogS2CPacket.MappingView patterned = new SyncAuraCatalogS2CPacket.MappingView(
+                new ResourceLocation("genshinstrument", "windsong_lyre"),
+                "zephyrs_blessing",
+                List.of("zephyrs_blessing", "zephyrs_wrath"),
+                com.crims.effectiveinstruments.melody.ActivationPolicy.PATTERN_SELECTS_AURA,
+                com.crims.effectiveinstruments.melody.HintVisibility.FULL,
+                "grid_3x7",
+                List.of(fullPat, memPat));
+        SyncAuraCatalogS2CPacket pkt = new SyncAuraCatalogS2CPacket(
+                88L, SpellProviderMode.LEGACY, SpellResourceMode.INSTRUMENT,
+                false, false, "", "",
+                com.crims.effectiveinstruments.melody.ActivationPolicy.SELECTED_PATTERN,
+                com.crims.effectiveinstruments.melody.HintVisibility.PROGRESS_ONLY,
+                List.of(), List.of(patterned), List.of());
+
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        SyncAuraCatalogS2CPacket.encode(pkt, buf);
+        SyncAuraCatalogS2CPacket back = SyncAuraCatalogS2CPacket.decode(buf);
+        assertEquals(0, buf.readableBytes());
+        assertEquals(com.crims.effectiveinstruments.melody.ActivationPolicy.SELECTED_PATTERN, back.defaultActivationPolicy());
+        assertEquals(com.crims.effectiveinstruments.melody.HintVisibility.PROGRESS_ONLY, back.defaultHintVisibility());
+        SyncAuraCatalogS2CPacket.MappingView mBack = back.stationary().get(0);
+        assertEquals(com.crims.effectiveinstruments.melody.ActivationPolicy.PATTERN_SELECTS_AURA, mBack.policy());
+        assertEquals("grid_3x7", mBack.domainId());
+        assertEquals(List.of("M1", "M3", "M5", "H1", "M5"), mBack.patterns().get(0).notes());
+        assertTrue(mBack.patterns().get(1).notes().isEmpty(), "PROGRESS_ONLY / empty token list preserved");
+
+        // PerformanceStatusS2CPacket WAITING_PATTERN & PATTERN_UNSUPPORTED round-trip
+        FriendlyByteBuf sBuf = new FriendlyByteBuf(Unpooled.buffer());
+        PerformanceStatusS2CPacket waiting = new PerformanceStatusS2CPacket(
+                PerformanceStatusS2CPacket.Phase.WAITING_PATTERN, false,
+                new ResourceLocation("genshinstrument", "windsong_lyre"), "zephyrs_blessing", false, 2, 5, 0);
+        PerformanceStatusS2CPacket.encode(waiting, sBuf);
+        PerformanceStatusS2CPacket sBack = PerformanceStatusS2CPacket.decode(sBuf);
+        assertEquals(0, sBuf.readableBytes());
+        assertTrue(waiting.sameAs(sBack));
+        assertEquals(PerformanceStatusS2CPacket.Phase.WAITING_PATTERN, sBack.phase);
     }
 }

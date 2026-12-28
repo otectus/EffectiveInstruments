@@ -1,19 +1,23 @@
 # Customize Effective Instruments with a datapack
 
-This guide targets **Minecraft Java Edition 1.20.1 on Forge**. Use the published Effective Instruments 1.6.0 build from [CurseForge](https://www.curseforge.com/minecraft/mc-mods/effective-instruments/files/8387034) or [Modrinth](https://modrinth.com/mod/effective-instruments/version/rpfhGgM2). The separate NPC compatibility build from GitHub's 1.6.0 source reads aura presets, mappings and durability from `config/effective_instruments/`. If you built that variant yourself, use the [config workflow](../README.md#configuration) or install the published jar to follow this guide.
+This walkthrough targets **Effective Instruments `1.7.0+` / `1.8.0`** across **Forge `1.20.1`**, **NeoForge `1.21.1`**, and **NeoForge `26.1.2`** (and remains compatible with the published `1.6.0` Forge `1.20.1` datapack layout). For the complete schema reference, see [Pack authors](PACK_AUTHORS.md).
 
 - [Install and reload a pack](#install-and-reload-a-pack)
 - [Edit a shipped aura](#edit-a-shipped-aura)
 - [Add an aura and map it to instruments](#add-an-aura-and-map-it-to-instruments)
 - [Adjust durability and anvil repair](#adjust-durability-and-anvil-repair)
 - [Resolve conflicts and troubleshoot](#resolve-conflicts-and-troubleshoot)
-- [Use 1.7.0 datapack features](#use-170-datapack-features)
+- [Use 1.7.0+ and 1.8.0 datapack features](#use-170-and-180-datapack-features)
 
 ## Install and reload a pack
 
-1. Use Genshin Instruments for the stationary example, Immersive Melodies for the mobile example, or both. Even More Instruments adds more stationary instruments and uses the same stationary mapping folder.
+1. Use Genshin Instruments for the stationary example (`1.20.1` / `1.21.1`), Immersive Melodies for the mobile example (`1.20.1` / `1.21.1` / `26.1.2`), or both. Even More Instruments adds more stationary instruments (`1.20.1` / `1.21.1`) and uses the same stationary mapping folder.
 2. Create a folder called `trail_songs` inside your world's `datapacks/` folder. In singleplayer that is `saves/<world>/datapacks/` inside the game instance. On a dedicated server use `<level-name>/datapacks/` in the server directory. To add a pack when creating a world, use the world's **Data Packs** screen.
-3. Save this as `trail_songs/pack.mcmeta` using a plain-text editor and UTF-8. Check that the editor kept the filename `pack.mcmeta`.
+3. Save `trail_songs/pack.mcmeta` using a plain-text editor and UTF-8. Match the `pack.mcmeta` format to your Minecraft version:
+
+- **Forge `1.20.1`:** `"pack_format": 15`
+- **NeoForge `1.21.1`:** `"pack_format": 48` (or `"pack_format": 34, "supported_formats": [34, 48]`)
+- **NeoForge `26.1.2`:** `"min_format": 84, "max_format": 101`
 
 ```json
 {
@@ -46,7 +50,7 @@ trail_songs/
 
 The first `trail_songs` is the pack folder. The second is your data namespace. Keep the loader path `effectiveinstruments/aura` exactly as shown. Use lowercase file and folder names, and standard JSON with quoted keys and no trailing commas or inline comments.
 
-After adding the files, run `/datapack list enabled` as an operator or from the server console. If the pack is missing, use `/datapack list available` and enable it with `/datapack enable "file/trail_songs"` if listed. Use tab completion for the actual pack ID, especially if you installed a ZIP. After editing an enabled pack, run `/effectiveinstruments reload` on published 1.6.0 to reload server data and send the aura data to connected players. Vanilla `/reload` also rereads the data. On 1.7.0, either command updates the server and connected clients.
+After adding the files, run `/datapack list enabled` as an operator or from the server console. If the pack is missing, use `/datapack list available` and enable it with `/datapack enable "file/trail_songs"` if listed. Use tab completion for the actual pack ID, especially if you installed a ZIP. After editing an enabled pack, run `/reload` or `/effectiveinstruments reload` to rebuild server data atomically and sync the updated catalog and durability view to connected players.
 
 In multiplayer, install the datapack on the **server world**. Players need matching versions of the mods for the instruments they use. If you add custom textures or translations, distribute the companion resource pack to clients as well.
 
@@ -188,9 +192,9 @@ Reload, hold the lyre and run `/effectiveinstruments durability get` as an opera
 
 For distribution, ZIP `pack.mcmeta` and `data/` together. Tell players the required Minecraft version, loader, Effective Instruments build, instrument and effect mods, and any companion resource pack. Install the ZIP in a test world with the same mod list and run the checks above before sharing it.
 
-## Use 1.7.0 datapack features
+## Use 1.7.0+ and 1.8.0 datapack features
 
-This section applies to builds that identify themselves as **Effective Instruments 1.7.0**. The examples above still work. Untouched generated config defaults defer to the datapack in this version, while edited overrides can still win.
+This section applies to **Effective Instruments `1.7.0+` and `1.8.0`** (across Forge `1.20.1`, NeoForge `1.21.1`, and NeoForge `26.1.2`). The examples above work across all three targets. Untouched generated config defaults defer to the datapack automatically, while edited overrides can still win when `general.allowConfigOverrides = true`.
 
 ### Inspect and export mappings
 
@@ -201,7 +205,7 @@ This section applies to builds that identify themselves as **Effective Instrumen
 
 ### Tag instruments and entities
 
-To opt an already registered item into EI durability, use a vanilla item tag at `data/effectiveinstruments/tags/items/instruments.json` (the namespace `effective_instruments` also works in 1.7.0). A durability row can set explicit values for the item. For example, this tag entry is optional when the Lyre's mod is absent.
+To opt an already registered item into EI durability, use a vanilla item tag at `data/effectiveinstruments/tags/items/instruments.json` on **Forge `1.20.1`** or `data/effectiveinstruments/tags/item/instruments.json` on **NeoForge `1.21.1` / `26.1.2`** (the `effective_instruments` namespace is also read). A durability row can set explicit values for the item. For example, this tag entry is optional when the Lyre's mod is absent.
 
 ```json
 {
@@ -212,7 +216,7 @@ To opt an already registered item into EI durability, use a vanilla item tag at 
 }
 ```
 
-To exclude bats from aura targeting, put the following in `data/effective_instruments/tags/entity_types/ignore.json`.
+To exclude bats from aura targeting, put the following in `data/effective_instruments/tags/entity_types/ignore.json` (**Forge `1.20.1`**) or `data/effective_instruments/tags/entity_type/ignore.json` (**NeoForge `1.21.1` / `26.1.2`**).
 
 ```json
 {
@@ -221,7 +225,7 @@ To exclude bats from aura targeting, put the following in `data/effective_instru
 }
 ```
 
-Use `replace: false` to add to the tag. `replace: true` replaces lower-priority values for that tag ID. Entity tags are read in both the `effective_instruments` and `effectiveinstruments` namespaces in 1.7.0. Use an optional entry with `"required": false` for an entity from a mod that may be absent.
+Use `replace: false` to add to the tag. `replace: true` replaces lower-priority values for that tag ID. Entity tags are read in both the `effective_instruments` and `effectiveinstruments` namespaces. Use an optional entry with `"required": false` for an entity from a mod that may be absent.
 
 | Entity tag | Use |
 | --- | --- |
@@ -232,11 +236,11 @@ Use `replace: false` to add to the tag. `replace: true` replaces lower-priority 
 | `player_proxy_owner` | Treat the entity as a proxy for its resolved player owner. |
 | `enemy_bard` | Enable hostile musician behavior for that type when `npcs.enemyBards` is enabled and the mob has a playable instrument. |
 
-Test performer tags with a newly spawned entity or have the entity rejoin the level so its performance goal can be installed. NPC settings, equipment and owner requirements still govern when the mob can play. The [NPC compatibility guide](npc-compat.md) covers supported NPCs in the GitHub 1.6.0 source build. That source build has a smaller tag feature set and reads tags in the `effectiveinstruments` namespace. The published 1.6.0 jar has the player aura datapack loader without these NPC integrations.
+Test performer tags with a newly spawned entity or have the entity rejoin the level so its performance goal can be installed. NPC settings, equipment and owner requirements still govern when the mob can play. See [NPC bards](NPC_BARDS.md) for all supported NPC mods, companion controls, and capacity rules.
 
 ### Add an Iron's Spells aura
 
-With a compatible Iron's Spells 'n Spellbooks provider active (tested with `1.20.1-3.16.3`), 1.7.0 can resolve eligible shipped defaults to native spells. The server's `[ironsSpellbooks]` settings `providerMode` and `replaceBuiltInDefaults` control that conversion. To keep a customized shipped aura on potion effects, set `"schemaVersion": 3` and `"provider": "legacy"` in its preset.
+With a compatible Iron's Spells 'n Spellbooks provider active (tested with `1.20.1-3.16.4`, `1.21.1-3.16.4`, and `3.16.3`; not available on `26.1.2`), Effective Instruments resolves eligible shipped defaults to native spells in memory. The server's `[ironsSpellbooks]` settings `providerMode` and `replaceBuiltInDefaults` control that conversion. To keep a customized shipped aura on potion effects, set `"schemaVersion": 3` and `"provider": "legacy"` in its preset.
 
 For a custom spell aura, save the following as `data/trail_songs/effectiveinstruments/aura/presets/trail_songs_sanctuary.json`, then add `trail_songs_sanctuary` to the lyre's allowed list.
 
@@ -267,3 +271,25 @@ Use a spell action or potion effects in each preset. `spellLevel` accepts 1–10
 | `negative` | `PERFORMER` | `frostwave`, `heat_surge`, `shockwave` |
 
 Run `/effectiveinstruments spells` for provider status and `/effectiveinstruments spells list` for resolved presets and any unavailable reasons. Test by selecting the aura and playing through its warmup. Spell-only presets require an available provider and have no potion-effect fallback.
+
+### Configure 1.8.0 Melodic Aura Invocation patterns
+
+Effective Instruments `1.8.0` supports **mapping schema v3** (`"schemaVersion": 3`) in `instrument_map/` and `mobile_instrument_map/`. Untouched `v1`/`v2` files stay in `LEGACY_ACTIVITY` mode automatically. To require an ordered note sequence (no rhythm grading) on a specific instrument, set `activationPolicy` (`SELECTED_PATTERN` or `PATTERN_SELECTS_AURA`) and provide either fixed canonical `patterns` or world-seeded `generatePatterns`:
+
+```json
+{
+  "schemaVersion": 3,
+  "genshinstrument:windsong_lyre": {
+    "default": "zephyrs_blessing",
+    "allowed": ["zephyrs_blessing", "zephyrs_wrath"],
+    "activationPolicy": "PATTERN_SELECTS_AURA",
+    "hintVisibility": "FULL",
+    "patterns": {
+      "zephyrs_blessing": ["L1", "M2", "H3", "M2", "L5"],
+      "zephyrs_wrath": ["H7", "M5", "L3", "M4", "L1"]
+    }
+  }
+}
+```
+
+Patterns on the same instrument must be `2–12` tokens from the instrument's note domain (`grid_3x7`, `grid_2x7`, `drum_djem_2x4`, `drum_glorious`, `grid_noteblock_3x8`, `midi_chromatic`, or `custom`) and must be duplicate-free and prefix-free. See [Pack authors](PACK_AUTHORS.md#instrument-mapping-schema-v2--v3--180-melodic-aura-invocation) for full v3 fields, canonical token domains, deterministic generation (`generatePatterns`), and `/effectiveinstruments mapping` commands.

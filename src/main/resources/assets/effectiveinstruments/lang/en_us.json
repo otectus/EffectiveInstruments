@@ -137,5 +137,22 @@
   "tooltip.effectiveinstruments.durability.policy": "Wear: %s per note, %s per mobile pulse, ×%s offensive; practice wears: %s",
   "tooltip.effectiveinstruments.durability.repair": "Repair with %s (+%s each)",
   "tooltip.effectiveinstruments.no": "no",
-  "tooltip.effectiveinstruments.yes": "yes"
+  "tooltip.effectiveinstruments.yes": "yes",
+  "tooltip.effectiveinstruments.pattern.policy_selected": "Invocation: Selected Pattern (note order, no tempo)",
+  "tooltip.effectiveinstruments.pattern.policy_selects": "Invocation: Pattern Selects Aura (note order, no tempo)",
+  "tooltip.effectiveinstruments.pattern.notes": "Pattern (%s notes): %s",
+  "tooltip.effectiveinstruments.pattern.progress_only": "Pattern: %s ordered notes (memorization mode)",
+  "tooltip.effectiveinstruments.pattern.hidden": "Pattern: hidden note sequence",
+  "status.effectiveinstruments.waiting_pattern": "%s — pattern %s",
+  "status.effectiveinstruments.waiting_pattern_any": "Play pattern — %s",
+  "status.effectiveinstruments.waiting_pattern_hidden": "%s — play invocation pattern",
+  "status.effectiveinstruments.waiting_pattern_any_hidden": "Play invocation pattern",
+  "status.effectiveinstruments.pattern_unsupported": "Manual verified notes required for pattern invocation",
+  "command.effectiveinstruments.aura.pattern_policy": "Melodic invocation: %s (domain: %s) — play notes in order (pauses allowed):",
+  "command.effectiveinstruments.aura.practice_tip": "Tip: select [Off] to practice freely without triggering auras, spells, or pattern resets.",
+  "command.effectiveinstruments.aura.legacy_mode": "This instrument uses normal activity invocation (no note sequence required).",
+  "command.effectiveinstruments.mapping.seed_rerolled": "Rerolled world pattern seed (%s) and rebuilt aura catalog.",
+  "command.effectiveinstruments.mapping.seed_set": "Updated world pattern seed (%s) and rebuilt aura catalog.",
+  "command.effectiveinstruments.status.policy": "Policy: %s | Capability: %s | Session: #g%s",
+  "command.effectiveinstruments.status.pattern_progress": "Pattern Progress: %s/%s"
 }

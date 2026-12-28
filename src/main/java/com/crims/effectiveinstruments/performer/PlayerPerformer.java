@@ -90,6 +90,10 @@ public final class PlayerPerformer implements IAuraPerformer {
     }
 
     @Override public Optional<ResourceLocation> selectedAuraId() {
+        if (tier == PerformerTier.MOBILE) {
+            var mob = com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.getView(player.getUUID());
+            return mob == null ? Optional.empty() : Optional.of(new ResourceLocation(EffectiveInstrumentsMod.MODID, mob.auraId()));
+        }
         AuraManager.PlayerAuraState state = AuraManager.getState(player.getUUID());
         if (state == null) return Optional.empty();
         AuraPreset preset = state.getSelectedAura();

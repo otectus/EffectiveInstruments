@@ -72,6 +72,7 @@ public class EffectiveInstrumentsMod {
                 EIPacketHandler.sendToAll(SyncAuraCatalogS2CPacket.fromServer());
                 EIPacketHandler.sendToAll(com.crims.effectiveinstruments.network.packet.SyncInstrumentDataS2CPacket.fromServer());
                 com.crims.effectiveinstruments.aura.AuraManager.reconcileAll(server);
+                com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler.reconcileAll(server);
             }
         });
 
@@ -125,9 +126,11 @@ public class EffectiveInstrumentsMod {
         AuraRegistry.clearForServerStop();
         com.crims.effectiveinstruments.data.AuraDataSources.clear();
         com.crims.effectiveinstruments.data.WorldMappingOverrides.unload();
+        com.crims.effectiveinstruments.data.WorldPatternSeed.unload();
     }
 
     private void onServerAboutToStart(final ServerAboutToStartEvent event) {
+        com.crims.effectiveinstruments.data.WorldPatternSeed.load(event.getServer());
         com.crims.effectiveinstruments.data.WorldMappingOverrides.load(event.getServer());
         AuraRegistry.rebuild(AuraRegistry.ChangeReason.CONFIG_RESOLVED);
         InstrumentDurability.invalidateEntryCache();

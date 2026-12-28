@@ -3,8 +3,11 @@ package com.crims.effectiveinstruments.client;
 import com.crims.effectiveinstruments.aura.AuraAction;
 import com.crims.effectiveinstruments.aura.AuraPreset;
 import com.crims.effectiveinstruments.aura.BuffTier;
-import com.crims.effectiveinstruments.aura.SelectionRules;
 import com.crims.effectiveinstruments.aura.PresetMetadata;
+import com.crims.effectiveinstruments.aura.SelectionRules;
+import com.crims.effectiveinstruments.melody.ActivationPolicy;
+import com.crims.effectiveinstruments.melody.HintVisibility;
+import com.crims.effectiveinstruments.melody.NoteDomain;
 import com.crims.effectiveinstruments.network.packet.SyncAuraCatalogS2CPacket;
 import com.crims.effectiveinstruments.spell.CatalogResolver;
 import com.crims.effectiveinstruments.spell.SpellAvailability;
@@ -27,21 +30,11 @@ import java.util.Set;
 
 /**
  * Client-side cache of the server-resolved aura catalog
- * ({@link SyncAuraCatalogS2CPacket}). The overlay, tooltips and status text read
- * this — never the client's local preset files — so what the UI shows is what the
- * server executes. Built once per received revision; nothing here touches a
- * registry per frame.
+ * ({@link SyncAuraCatalogS2CPacket}). Built once per received revision; nothing
+ * here touches a registry per frame.
  */
 public final class ClientAuraCatalog {
 
-    /**
-     * One aura as the server resolved it.
-     *
-     * @param preset       client-side view (spell presets carry a {@code SpellCast} action and no effects)
-     * @param kind         effective action source
-     * @param availability whether the server can run it
-     * @param spell        native spell facts, or {@code null}
-     */
     public record Entry(AuraPreset preset, CatalogResolver.Kind kind, SpellAvailability availability,
                         @Nullable SyncAuraCatalogS2CPacket.SpellView spell) {
         public boolean isSpell() {
@@ -49,15 +42,25 @@ public final class ClientAuraCatalog {
         }
     }
 
-    private record State(long revision, SpellProviderMode mode, SpellResourceMode resourceMode,
-                         boolean providerInstalled, boolean providerAvailable, String providerVersion,
-                         String providerReasonKey, Map<String, Entry> entries,
-                         Map<Identifier, SyncAuraCatalogS2CPacket.MappingView> stationary,
-                         Map<Identifier, SyncAuraCatalogS2CPacket.MappingView> mobile,
-                         boolean received) {}
+    private record State(
+            long revision,
+            SpellProviderMode mode,
+            SpellResourceMode resourceMode,
+            boolean providerInstalled,
+            boolean providerAvailable,
+            String providerVersion,
+            String providerReasonKey,
+            ActivationPolicy defaultActivationPolicy,
+            HintVisibility defaultHintVisibility,
+            Map<String, Entry> entries,
+            Map<Identifier, SyncAuraCatalogS2CPacket.MappingView> stationary,
+            Map<Identifier, SyncAuraCatalogS2CPacket.MappingView> mobile,
+            boolean received
+    ) {}
 
     private static final State EMPTY = new State(0L, SpellProviderMode.AUTO, SpellResourceMode.INSTRUMENT,
-            false, false, "", "", Map.of(), Map.of(), Map.of(), false);
+            false, false, "", "", ActivationPolicy.LEGACY_ACTIVITY, HintVisibility.FULL,
+            Map.of(), Map.of(), Map.of(), false);
 
     private static volatile State state = EMPTY;
 
@@ -75,8 +78,8 @@ public final class ClientAuraCatalog {
         for (SyncAuraCatalogS2CPacket.MappingView m : msg.mobile()) mobile.put(m.instrumentId(), m);
         state = new State(msg.revision(), msg.mode(), msg.resourceMode(), msg.providerInstalled(),
                 msg.providerAvailable(), msg.providerVersion(), msg.providerReasonKey(),
+                msg.defaultActivationPolicy(), msg.defaultHintVisibility(),
                 entries, stationary, mobile, true);
-        // 1.7.0: an open selector rebuilds its choices from the new catalog.
         com.crims.effectiveinstruments.client.event.AuraOverlayInjector.onCatalogChanged();
     }
 
@@ -106,7 +109,6 @@ public final class ClientAuraCatalog {
         state = EMPTY;
     }
 
-    /** True once the server's catalog arrived this session. */
     public static boolean received() {
         return state.received();
     }
@@ -135,17 +137,14 @@ public final class ClientAuraCatalog {
         return state.mobile().containsKey(instrumentId);
     }
 
-    /** Stationary selector contents — the same rule the server validates with ({@link SelectionRules}). */
     public static List<AuraPreset> allowedStationary(@Nullable Identifier instrumentId) {
         return allowed(BuffTier.STATIONARY, instrumentId);
     }
 
-    /** IM selector contents — the same rule the server validates with ({@link SelectionRules}). */
     public static List<AuraPreset> allowedMobile(@Nullable Identifier instrumentId) {
         return allowed(BuffTier.MOBILE, instrumentId);
     }
 
-    /** 1.7.0: choosable auras for a tier and instrument, exactly as the server accepts them. */
     public static List<AuraPreset> allowed(BuffTier tier, @Nullable Identifier instrumentId) {
         State s = state;
         Map<String, SelectionRules.PresetView> views = new LinkedHashMap<>();
@@ -159,25 +158,63 @@ public final class ClientAuraCatalog {
         return out;
     }
 
-    /** True when the server has a mapping for this instrument and tier. */
     public static boolean isMapped(BuffTier tier, @Nullable Identifier instrumentId) {
-        return mappingView(state, tier, instrumentId) != null;
+        return rawMapping(state, tier, instrumentId) != null;
     }
 
-    /** The instrument's mapped default aura, or {@code null}. */
     @Nullable
     public static AuraPreset mappedDefault(BuffTier tier, @Nullable Identifier instrumentId) {
         State s = state;
-        SelectionRules.MappingView m = mappingView(s, tier, instrumentId);
+        SyncAuraCatalogS2CPacket.MappingView m = rawMapping(s, tier, instrumentId);
         if (m == null) return null;
-        Entry e = s.entries().get(m.defaultId());
+        Entry e = s.entries().get(m.defaultAuraId());
         return e == null ? null : e.preset();
+    }
+
+    // --- 1.8.0 Melodic Pattern Queries ---
+
+    public static ActivationPolicy activationPolicy(BuffTier tier, @Nullable Identifier instrumentId) {
+        State s = state;
+        SyncAuraCatalogS2CPacket.MappingView m = rawMapping(s, tier, instrumentId);
+        return m != null ? m.policy() : s.defaultActivationPolicy();
+    }
+
+    public static HintVisibility hintVisibility(BuffTier tier, @Nullable Identifier instrumentId) {
+        State s = state;
+        SyncAuraCatalogS2CPacket.MappingView m = rawMapping(s, tier, instrumentId);
+        return m != null ? m.hintVisibility() : s.defaultHintVisibility();
+    }
+
+    public static String noteDomainId(BuffTier tier, @Nullable Identifier instrumentId) {
+        SyncAuraCatalogS2CPacket.MappingView m = rawMapping(state, tier, instrumentId);
+        if (m != null) return m.domainId();
+        return NoteDomain.forInstrument(instrumentId == null ? null : instrumentId.toString(), tier).id();
+    }
+
+    public static List<SyncAuraCatalogS2CPacket.PatternView> patterns(BuffTier tier, @Nullable Identifier instrumentId) {
+        SyncAuraCatalogS2CPacket.MappingView m = rawMapping(state, tier, instrumentId);
+        return m == null ? List.of() : m.patterns();
+    }
+
+    @Nullable
+    public static SyncAuraCatalogS2CPacket.PatternView pattern(BuffTier tier, @Nullable Identifier instrumentId,
+                                                               @Nullable String auraId) {
+        if (auraId == null) return null;
+        for (SyncAuraCatalogS2CPacket.PatternView pv : patterns(tier, instrumentId)) {
+            if (pv.auraId().equals(auraId)) return pv;
+        }
+        return null;
+    }
+
+    @Nullable
+    private static SyncAuraCatalogS2CPacket.MappingView rawMapping(State s, BuffTier tier, @Nullable Identifier instrumentId) {
+        if (instrumentId == null) return null;
+        return (tier == BuffTier.MOBILE ? s.mobile() : s.stationary()).get(instrumentId);
     }
 
     @Nullable
     private static SelectionRules.MappingView mappingView(State s, BuffTier tier, @Nullable Identifier instrumentId) {
-        if (instrumentId == null) return null;
-        SyncAuraCatalogS2CPacket.MappingView m = (tier == BuffTier.MOBILE ? s.mobile() : s.stationary()).get(instrumentId);
+        SyncAuraCatalogS2CPacket.MappingView m = rawMapping(s, tier, instrumentId);
         return m == null ? null : new SelectionRules.MappingView(m.defaultAuraId(), m.allowed());
     }
 

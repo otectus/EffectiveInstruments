@@ -250,6 +250,14 @@ public final class PerformanceSpellScheduler {
                 s.machine.onResult(now, result);
                 s.lastResult = result;
                 s.lastResultTick = now;
+                if (result.outcome().committed()) {
+                    if (s.tier == PerformerTier.STATIONARY) {
+                        AuraManager.onSpellInvocationCommitted(s.performerId);
+                    } else {
+                        com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler
+                                .onSpellInvocationCommitted(s.performerId);
+                    }
+                }
                 debug(now, "cast {} aura={} spell={} tier={} outcome={} affected={} detail={}",
                         entity.getName().getString(), aura.id(), action.spellId(), s.tier,
                         result.outcome(), result.affected(), result.detail());

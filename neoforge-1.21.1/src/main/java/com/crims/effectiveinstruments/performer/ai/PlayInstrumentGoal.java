@@ -122,6 +122,16 @@ public class PlayInstrumentGoal extends Goal {
             return inhibit("quiet (companion setting)");
         }
         if (!resolveSession(level)) return false;
+        BuffTier buffTier = tier == PerformerTier.MOBILE ? BuffTier.MOBILE : BuffTier.STATIONARY;
+        if (AuraRegistry.resolvedPatterns(buffTier, instrumentId).requiresPattern()) {
+            com.crims.effectiveinstruments.melody.NpcPatternPolicy npcPol = EIServerConfig.npcPatternPolicySafe();
+            if (npcPol == com.crims.effectiveinstruments.melody.NpcPatternPolicy.QUIET_WHEN_REQUIRED) {
+                return inhibit("pattern required on instrument (npcPatternPolicy=QUIET_WHEN_REQUIRED)");
+            }
+            if (npcPol == com.crims.effectiveinstruments.melody.NpcPatternPolicy.REQUIRE_VERIFIED_EMITTER) {
+                return inhibit("pattern required — waiting for verified NPC note emitter");
+            }
+        }
         if (!perf.canPerformNow(level)) return inhibit("host veto (work, owner offline, state)");
         AuraPreset preset = currentPreset();
         if (preset != null && preset.isOffensive() && adapter != null && !NpcPolicy.adapterOffensiveAllowed(adapter)) {
@@ -214,7 +224,12 @@ public class PlayInstrumentGoal extends Goal {
     private void playPhraseNote(ServerLevel level) {
         ItemStack stack = perf.instrumentStack();
         if (stack.isEmpty() || instrumentId == null || TemporaryPropFilter.isTemporaryProp(stack)) return;
-        NpcCue.playNote(level, host, perf.instrumentHand(), instrumentId, phraseSeed, phraseIndex);
+        // Skip synthetic note-block cues when holding an actively playing IM instrument so
+        // synthetic chimes never collide with Immersive Melodies' own melody playback.
+        if (!(tier == PerformerTier.MOBILE
+                && com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesCompat.isMarkedPlaying(stack))) {
+            NpcCue.playNote(level, host, perf.instrumentHand(), instrumentId, phraseSeed, phraseIndex);
+        }
         if (tier == PerformerTier.STATIONARY) {
             // The note path owns stationary activation, aura application and wear.
             boolean broken = StationaryInstrumentNoteService.processNote(perf, stack);
@@ -247,6 +262,11 @@ public class PlayInstrumentGoal extends Goal {
         ResourceLocation id = stack.isEmpty() ? null : BuiltInRegistries.ITEM.getKey(stack.getItem());
         if (id == null || !id.equals(instrumentId) || !InstrumentEligibility.isPlayable(stack, tier)) {
             return inhibit("instrument changed, missing or broken");
+        }
+        BuffTier buffTier = tier == PerformerTier.MOBILE ? BuffTier.MOBILE : BuffTier.STATIONARY;
+        if (AuraRegistry.resolvedPatterns(buffTier, instrumentId).requiresPattern()
+                && EIServerConfig.npcPatternPolicySafe() != com.crims.effectiveinstruments.melody.NpcPatternPolicy.LEGACY_AUTOMATIC) {
+            return inhibit("pattern required by npcPatternPolicy (" + EIServerConfig.npcPatternPolicySafe() + ")");
         }
         if (!phraseOnly && CompanionSettings.get(level.getServer()).mode(host.getUUID()) == CompanionSettings.Mode.QUIET) {
             return inhibit("quiet (companion setting)");

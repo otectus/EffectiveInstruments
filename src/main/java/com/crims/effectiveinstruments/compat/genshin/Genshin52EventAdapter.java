@@ -5,8 +5,12 @@ import com.cstav.genshinstrument.event.HeldNoteSoundPlayedEvent;
 import com.cstav.genshinstrument.event.InstrumentOpenStateChangedEvent;
 import com.cstav.genshinstrument.event.InstrumentPlayedEvent.InstrumentPlayedEventArgs;
 import com.cstav.genshinstrument.event.NoteSoundPlayedEvent;
+import com.cstav.genshinstrument.networking.buttonidentifier.NoteButtonIdentifier;
+import com.cstav.genshinstrument.networking.buttonidentifier.NoteGridButtonIdentifier;
 import com.cstav.genshinstrument.networking.packet.instrument.NoteSoundMetadata;
 import com.cstav.genshinstrument.networking.packet.instrument.util.HeldSoundPhase;
+import com.cstav.genshinstrument.sound.NoteSound;
+import com.cstav.genshinstrument.sound.held.HeldNoteSound;
 import com.cstav.genshinstrument.util.InstrumentEntityData;
 import dev.architectury.event.EventResult;
 import net.minecraft.core.BlockPos;
@@ -39,17 +43,22 @@ final class Genshin52EventAdapter {
     }
 
     private static EventResult onNoteSoundPlayed(NoteSoundPlayedEvent.NoteSoundPlayedEventArgs args) {
-        return processNote(args, StationaryInstrumentNoteService.NotePhase.TAP);
+        NoteSound sound = args.sound();
+        int soundIndex = sound != null ? sound.index : -1;
+        return processNote(args, soundIndex, StationaryInstrumentNoteService.NotePhase.TAP);
     }
 
     private static EventResult onHeldNoteSoundPlayed(HeldNoteSoundPlayedEvent.HeldNoteSoundPlayedEventArgs args) {
         StationaryInstrumentNoteService.NotePhase phase = args.phase == HeldSoundPhase.RELEASE
                 ? StationaryInstrumentNoteService.NotePhase.RELEASE
                 : StationaryInstrumentNoteService.NotePhase.ATTACK;
-        return processNote(args, phase);
+        HeldNoteSound sound = args.sound();
+        int soundIndex = sound != null ? sound.index() : -1;
+        return processNote(args, soundIndex, phase);
     }
 
     private static EventResult processNote(InstrumentPlayedEventArgs<?> args,
+                                           int soundIndex,
                                            StationaryInstrumentNoteService.NotePhase phase) {
         if (args.level().isClientSide() || !args.isByPlayer()) return EventResult.pass();
         Optional<InstrumentPlayedEventArgs<?>.EntityInfo> infoOpt = unwrapEntityInfo(args);
@@ -59,6 +68,16 @@ final class Genshin52EventAdapter {
         NoteSoundMetadata meta = args.soundMeta();
         ResourceLocation instrumentId = meta != null ? meta.instrumentId() : null;
         BlockPos metaPos = meta != null ? meta.pos() : null;
+        int pitch = meta != null ? meta.pitch() : 0;
+        int gridRow = -1;
+        int gridCol = -1;
+        if (meta != null) {
+            Optional<NoteButtonIdentifier> idOpt = meta.noteIdentifier();
+            if (idOpt != null && idOpt.isPresent() && idOpt.get() instanceof NoteGridButtonIdentifier gridId) {
+                gridRow = gridId.row;
+                gridCol = gridId.column;
+            }
+        }
         BlockPos openBlockPos = (info.isBlockInstrument() && info.entity instanceof Player p)
                 ? InstrumentEntityData.getBlockPos(p) : null;
 
@@ -72,7 +91,11 @@ final class Genshin52EventAdapter {
                 info.isNotInstrument(),
                 openBlockPos,
                 metaPos,
-                phase);
+                phase,
+                soundIndex,
+                pitch,
+                gridRow,
+                gridCol);
         return (cancel && phase != StationaryInstrumentNoteService.NotePhase.RELEASE)
                 ? EventResult.interruptFalse()
                 : EventResult.pass();

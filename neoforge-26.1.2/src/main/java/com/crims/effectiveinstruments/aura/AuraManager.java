@@ -2,6 +2,13 @@ package com.crims.effectiveinstruments.aura;
 
 import com.crims.effectiveinstruments.EffectiveInstrumentsMod;
 import com.crims.effectiveinstruments.config.EIServerConfig;
+import com.crims.effectiveinstruments.melody.ActivationPolicy;
+import com.crims.effectiveinstruments.melody.NoteIdentityCapability;
+import com.crims.effectiveinstruments.melody.NpcPatternPolicy;
+import com.crims.effectiveinstruments.melody.OrderPatternMatcher;
+import com.crims.effectiveinstruments.melody.PatternLatchScope;
+import com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns;
+import com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy;
 import com.crims.effectiveinstruments.network.EIPacketHandler;
 import com.crims.effectiveinstruments.network.packet.SyncAuraSelectionS2CPacket;
 import com.crims.effectiveinstruments.particle.AuraNoteParticleOptions;
@@ -16,8 +23,10 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
@@ -27,35 +36,16 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Stationary-tier performance state and aura application, for players and NPC
- * performers.
+ * Stationary-tier performance state, 1.8.0 note-order recognition, and aura
+ * application for players and NPC performers.
  *
- * <p>1.7.0 (handoff §2, §3):
- * <ul>
- *   <li>The state stores the chosen aura <em>id</em> and re-resolves it against the
- *       published registry on every use, so a reload that changes an aura's radius,
- *       effects or amplifier under the same id takes effect at once, and a removed or
- *       disabled aura falls back to the instrument default.</li>
- *   <li>Choices are {@link SelectionMode Default / Off / explicit} per instrument and
- *       persist in {@link AuraSelections}. The server's resolved choice is always
- *       sent back to the client.</li>
- *   <li>A performance is bound to an {@link InstrumentSession}: changing instrument
- *       (or hand, or placed block) rebinds the choice, clears the note window and
- *       releases the effects of the previous aura.</li>
- *   <li>All timing uses {@link GameClock}; the first qualifying note applies at once
- *       and later per-note scans are coalesced to
- *       {@code general.immediateApplyMinIntervalTicks}.</li>
- *   <li>{@code general.enabled} gates every application path; switching it off
- *       releases EI-owned effects and spell sessions while instruments keep playing.</li>
- *   <li>State is server-scoped (cleared when the server stops) and remembers the
- *       dimension it applied effects in, so cleanup reaches the originating level.</li>
- * </ul>
- * Server thread only.
+ * <p>Server thread only.
  */
 public class AuraManager {
 
@@ -63,13 +53,16 @@ public class AuraManager {
     private static final Set<UUID> ACTIVE = new HashSet<>();
     /** Whether the master switch was on at the previous tick (transition cleanup). */
     private static boolean wasEnabled = true;
+    private static long sessionGenCounter = 1L;
 
     /** Per-performer stationary state. */
     public static class PlayerAuraState {
         @Nullable InstrumentSession session;
         SelectionMode mode = SelectionMode.DEFAULT;
         @Nullable String explicitAuraId;
-        /** Resolved aura id that runs, or {@code null} (Off / none). */
+        /** Saved/default choice resolved against the mapping (target aura in {@code SELECTED_PATTERN}). */
+        @Nullable String resolvedSavedAuraId;
+        /** Resolved aura id that is currently authorized to run, or {@code null} (Off / waiting for pattern / none). */
         @Nullable String activeAuraId;
         SelectionRules.Reason reason = SelectionRules.Reason.NO_MAPPING;
         @Nullable ResourceKey<Level> appliedIn;
@@ -84,6 +77,17 @@ public class AuraManager {
         /** Effects this performer applied this session (for switch-time release). */
         final Set<net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>> appliedEffects = new HashSet<>();
 
+        // 1.8.0: session generation, identical-stack swap detection, and note-order recognition.
+        long sessionGeneration = ++sessionGenCounter;
+        long configuredCatalogRevision = -1L;
+        @Nullable ItemStack boundStackRef;
+        int boundHotbarSlot = -1;
+        final OrderPatternMatcher patternMatcher = new OrderPatternMatcher();
+        @Nullable String patternAuthorizedAuraId;
+        boolean perInvocationSpellPending = false;
+        boolean unverifiedBlocked = false;
+        long lastPatternNoteTick = GameClock.NEVER;
+
         /** The aura that currently runs (resolved against the registry), or {@code null}. */
         @Nullable
         public AuraPreset getSelectedAura() {
@@ -93,6 +97,19 @@ public class AuraManager {
         @Nullable
         public String getActiveAuraId() {
             return activeAuraId;
+        }
+
+        /** Target aura resolved from stored Default/Explicit preference (even while waiting for pattern). */
+        @Nullable
+        public String getResolvedSavedAuraId() {
+            return resolvedSavedAuraId;
+        }
+
+        /** Aura id displayed as chosen in the selector UI (running session aura, or prepared target aura). */
+        @Nullable
+        public String getDisplayedChoiceAuraId() {
+            if (mode == SelectionMode.OFF) return null;
+            return activeAuraId != null ? activeAuraId : resolvedSavedAuraId;
         }
 
         public SelectionMode getMode() {
@@ -115,6 +132,36 @@ public class AuraManager {
 
         public boolean isInstrumentOpen() {
             return instrumentOpen;
+        }
+
+        public long getSessionGeneration() {
+            return sessionGeneration;
+        }
+
+        public boolean isUnverifiedBlocked() {
+            return unverifiedBlocked;
+        }
+
+        @Nullable
+        public String getPatternAuthorizedAuraId() {
+            return patternAuthorizedAuraId;
+        }
+
+        public int patternMatchedCount(long now) {
+            return patternMatcher.matchedCount(now);
+        }
+
+        public int patternExpectedLength(long now) {
+            return patternMatcher.expectedLength(now);
+        }
+
+        @Nullable
+        public String patternExpectedAuraId(long now) {
+            return patternMatcher.expectedAuraId(now);
+        }
+
+        public long lastPatternNoteTick() {
+            return lastPatternNoteTick;
         }
 
         /** Targets currently holding one of this performer's effects (accepted contributions). */
@@ -148,12 +195,28 @@ public class AuraManager {
 
         boolean isActive(long now) {
             if (activeAuraId == null) return false;
+            if (patternAuthorizedAuraId != null) {
+                return GameClock.within(now, window.lastNote(), noteWindow());
+            }
             return window.isActive(now, noteWindow(), thresholdWindow(), thresholdMin());
         }
 
         /** Playing (notes within the window), regardless of whether an aura is selected. */
         public boolean isPlaying(long now) {
+            if (patternAuthorizedAuraId != null) {
+                return GameClock.within(now, window.lastNote(), noteWindow());
+            }
             return window.isActive(now, noteWindow(), thresholdWindow(), thresholdMin());
+        }
+
+        void bumpGenerationAndResetPattern() {
+            this.sessionGeneration = ++sessionGenCounter;
+            this.configuredCatalogRevision = -1L;
+            this.patternMatcher.resetProgress();
+            this.patternAuthorizedAuraId = null;
+            this.perInvocationSpellPending = false;
+            this.unverifiedBlocked = false;
+            this.lastPatternNoteTick = GameClock.NEVER;
         }
     }
 
@@ -179,12 +242,53 @@ public class AuraManager {
         PlayerAuraState state = getOrCreate(player.getUUID());
         state.instrumentOpen = true;
         ACTIVE.add(player.getUUID());
-        if (session != null) bindSession(player, state, session);
+        if (session != null) {
+            ItemStack held = (!session.isPlaced() && session.hand() != null) ? player.getItemInHand(session.hand()) : null;
+            bindSession(player, state, session, held, session.hand());
+        }
     }
 
     /** Pre-1.7.0 signature (no session details). */
     public static void onInstrumentOpen(Player player) {
         if (player instanceof ServerPlayer sp) onInstrumentOpen(sp, null);
+    }
+
+    /**
+     * 1.8.0: ensure the performer's stationary session matches {@code session} and
+     * detect identical-item stack/hotbar swaps on held instruments.
+     */
+    public static void ensureStationarySession(ServerPlayer player, InstrumentSession session,
+                                               @Nullable ItemStack playedStack, @Nullable InteractionHand playedHand) {
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        state.instrumentOpen = true;
+        ACTIVE.add(player.getUUID());
+        if (state.session == null || !(state.session.sameAs(session) || state.session.refinedBy(session))) {
+            bindSession(player, state, session, playedStack, playedHand);
+            return;
+        }
+        if (state.session.refinedBy(session)) {
+            bindSession(player, state, session, playedStack, playedHand);
+            return;
+        }
+        // Same session key: check whether the player swapped hotbar slots or replaced the held stack
+        // with a different ItemStack instance of the exact same item ID.
+        if (!session.isPlaced() && playedStack != null) {
+            int slot = playedHand == InteractionHand.MAIN_HAND ? player.getInventory().getSelectedSlot() : -1;
+            if (state.boundStackRef != null && (playedStack != state.boundStackRef || slot != state.boundHotbarSlot)) {
+                releaseEffects(player.level().getServer(), player.getUUID(), state);
+                PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.CLOSED);
+                state.window.reset();
+                state.lastImmediateApplyTick = GameClock.NEVER;
+                state.bumpGenerationAndResetPattern();
+                state.boundStackRef = playedStack;
+                state.boundHotbarSlot = slot;
+                resolve(player, state);
+                sendSelection(player, state, false);
+                return;
+            }
+            state.boundStackRef = playedStack;
+            state.boundHotbarSlot = slot;
+        }
     }
 
     /**
@@ -196,30 +300,41 @@ public class AuraManager {
         PlayerAuraState state = getOrCreate(player.getUUID());
         InstrumentSession s = state.session;
         if (s == null || !state.instrumentOpen) {
-            bindSession(player, state, new InstrumentSession(instrumentId, null, null, player.level().dimension()));
+            bindSession(player, state, new InstrumentSession(instrumentId, null, null, player.level().dimension()), null, null);
             return;
         }
         if (s.isPlaced() && !s.instrumentId().equals(instrumentId)) {
-            // Placed instruments: the backend reported the block, the screen names the
-            // instrument. Keep the block, adopt the instrument id.
-            bindSession(player, state, new InstrumentSession(instrumentId, null, s.blockPos(), s.dimension()));
+            bindSession(player, state, new InstrumentSession(instrumentId, null, s.blockPos(), s.dimension()), null, null);
             return;
         }
         sendSelection(player, state, false);
     }
 
-    /**
-     * Bind a performer to a session. A different instrument, hand or placed block
-     * rebinds: the previous aura's effects are released, the note window restarts,
-     * and the stored choice for the new instrument is resolved.
-     */
-    static void bindSession(ServerPlayer player, PlayerAuraState state, InstrumentSession session) {
+    static void bindSession(ServerPlayer player, PlayerAuraState state, InstrumentSession session,
+                            @Nullable ItemStack heldStack, @Nullable InteractionHand hand) {
         if (state.session != null && state.session.refinedBy(session)) {
-            // Same instrument, now with the hand it is played in: keep the choice and window.
             state.session = session;
+            if (!session.isPlaced() && heldStack != null) {
+                state.boundStackRef = heldStack;
+                state.boundHotbarSlot = hand == InteractionHand.MAIN_HAND ? player.getInventory().getSelectedSlot() : -1;
+            }
             return;
         }
         if (state.session != null && state.session.sameAs(session)) {
+            if (!session.isPlaced() && heldStack != null && state.boundStackRef != null) {
+                int slot = hand == InteractionHand.MAIN_HAND ? player.getInventory().getSelectedSlot() : -1;
+                if (heldStack != state.boundStackRef || slot != state.boundHotbarSlot) {
+                    releaseEffects(player.level().getServer(), player.getUUID(), state);
+                    PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.CLOSED);
+                    state.window.reset();
+                    state.lastImmediateApplyTick = GameClock.NEVER;
+                    state.bumpGenerationAndResetPattern();
+                }
+            }
+            if (!session.isPlaced() && heldStack != null) {
+                state.boundStackRef = heldStack;
+                state.boundHotbarSlot = hand == InteractionHand.MAIN_HAND ? player.getInventory().getSelectedSlot() : -1;
+            }
             if (state.activeAuraId == null && state.mode != SelectionMode.OFF) resolve(player, state);
             sendSelection(player, state, false);
             return;
@@ -231,6 +346,10 @@ public class AuraManager {
             state.lastImmediateApplyTick = GameClock.NEVER;
         }
         state.session = session;
+        state.boundStackRef = (!session.isPlaced() && heldStack != null) ? heldStack : null;
+        state.boundHotbarSlot = (!session.isPlaced() && hand == InteractionHand.MAIN_HAND)
+                ? player.getInventory().getSelectedSlot() : -1;
+        state.bumpGenerationAndResetPattern();
         AuraSelections.Choice choice = AuraSelections.get(player.level().getServer())
                 .get(player.getUUID(), BuffTier.STATIONARY, session.instrumentId());
         state.mode = choice.mode();
@@ -239,23 +358,54 @@ public class AuraManager {
         sendSelection(player, state, false);
     }
 
-    /** Re-resolve the stored choice against the published registry. Returns true when the aura changed. */
+    /** Re-resolve the stored choice against the published registry. Returns true when the active aura changed. */
     static boolean resolve(@Nullable ServerPlayer player, PlayerAuraState state) {
-        return resolve(player == null ? null : player.getUUID(), player, state);
+        return resolve(player == null ? null : player.getUUID(), player, state, player != null);
     }
 
-    /** Resolve for any performer; {@code id} releases the previous aura's effects on a change. */
-    static boolean resolve(@Nullable UUID id, @Nullable ServerPlayer player, PlayerAuraState state) {
+    static boolean resolve(@Nullable UUID id, @Nullable ServerPlayer player, PlayerAuraState state, boolean isPlayerPerformer) {
         Identifier instrument = state.session == null ? null : state.session.instrumentId();
         SelectionRules.Outcome out = AuraRegistry.resolveChoice(BuffTier.STATIONARY, instrument,
                 new AuraSelections.Choice(state.mode, state.explicitAuraId));
-        boolean changed = !java.util.Objects.equals(out.auraId(), state.activeAuraId);
+        state.resolvedSavedAuraId = out.auraId();
+        state.reason = out.reason();
+
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, instrument);
+        boolean enforcePattern = patCfg.requiresPattern()
+                && (isPlayerPerformer || EIServerConfig.npcPatternPolicySafe() != NpcPatternPolicy.LEGACY_AUTOMATIC);
+
+        String nextActive;
+        if (state.mode == SelectionMode.OFF) {
+            nextActive = null;
+            state.patternAuthorizedAuraId = null;
+            state.perInvocationSpellPending = false;
+            state.patternMatcher.resetProgress();
+        } else if (!enforcePattern) {
+            nextActive = out.auraId();
+            state.patternAuthorizedAuraId = null;
+            state.perInvocationSpellPending = false;
+        } else {
+            // Pattern required: direct selection prepares resolvedSavedAuraId but never grants
+            // authorization on its own. Keep existing session authorization only if still valid.
+            String auth = state.patternAuthorizedAuraId;
+            Map<String, List<String>> runnable = AuraRegistry.runnablePatternsForSession(
+                    BuffTier.STATIONARY, instrument, state.resolvedSavedAuraId);
+            boolean authStillValid = auth != null && runnable.containsKey(auth)
+                    && (patCfg.policy() == ActivationPolicy.PATTERN_SELECTS_AURA
+                            || Objects.equals(auth, state.resolvedSavedAuraId));
+            if (!authStillValid) {
+                state.patternAuthorizedAuraId = null;
+                state.perInvocationSpellPending = false;
+            }
+            nextActive = state.patternAuthorizedAuraId;
+        }
+
+        boolean changed = !Objects.equals(nextActive, state.activeAuraId);
         if (changed && state.activeAuraId != null) {
             MinecraftServer server = player != null ? player.level().getServer() : ServerLifecycleHooks.getCurrentServer();
             if (id != null) releaseEffects(server, id, state);
         }
-        state.activeAuraId = out.auraId();
-        state.reason = out.reason();
+        state.activeAuraId = nextActive;
         return changed;
     }
 
@@ -276,7 +426,7 @@ public class AuraManager {
         }
         state.lastSelectionTick = now;
         if (instrumentId != null && (state.session == null || !state.session.instrumentId().equals(instrumentId))) {
-            bindSession(player, state, new InstrumentSession(instrumentId, null, null, player.level().dimension()));
+            bindSession(player, state, new InstrumentSession(instrumentId, null, null, player.level().dimension()), null, null);
         }
         if (state.session == null) {
             sendSelection(player, state, true);
@@ -296,6 +446,15 @@ public class AuraManager {
                 state.session.instrumentId(), choice);
         state.mode = choice.mode();
         state.explicitAuraId = choice.auraId();
+        // Deliberate selection change clears temporary pattern-selected override so the player's
+        // newly chosen mode (Off, Default, or a specific target aura) takes effect cleanly.
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, state.session.instrumentId());
+        if (patCfg.requiresPattern()) {
+            state.patternAuthorizedAuraId = null;
+            state.perInvocationSpellPending = false;
+            state.patternMatcher.resetProgress();
+            state.window.reset();
+        }
         if (resolve(player, state)) {
             PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.AURA_CHANGED);
             state.lastImmediateApplyTick = GameClock.NEVER;
@@ -309,10 +468,21 @@ public class AuraManager {
         PlayerAuraState state = getOrCreate(player.getUUID());
         state.mode = SelectionMode.EXPLICIT;
         state.explicitAuraId = preset.id();
-        if (!java.util.Objects.equals(state.activeAuraId, preset.id())) {
-            releaseEffects(player.level().getServer(), player.getUUID(), state);
+        state.resolvedSavedAuraId = preset.id();
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, state.getCurrentInstrumentId());
+        if (patCfg.requiresPattern()) {
+            if (!Objects.equals(state.patternAuthorizedAuraId, preset.id())) {
+                releaseEffects(player.level().getServer(), player.getUUID(), state);
+                state.patternAuthorizedAuraId = null;
+                state.activeAuraId = null;
+                state.patternMatcher.resetProgress();
+            }
+        } else {
+            if (!Objects.equals(state.activeAuraId, preset.id())) {
+                releaseEffects(player.level().getServer(), player.getUUID(), state);
+            }
+            state.activeAuraId = preset.id();
         }
-        state.activeAuraId = preset.id();
         state.reason = SelectionRules.Reason.EXPLICIT;
     }
 
@@ -322,60 +492,276 @@ public class AuraManager {
         if (state == null) return;
         releaseEffects(player.level().getServer(), player.getUUID(), state);
         state.activeAuraId = null;
+        state.patternAuthorizedAuraId = null;
+        state.perInvocationSpellPending = false;
+        state.patternMatcher.resetProgress();
     }
 
     static void sendSelection(ServerPlayer player, PlayerAuraState state, boolean rejected) {
         Identifier instrument = state.session == null ? null : state.session.instrumentId();
         EIPacketHandler.sendToPlayer(new SyncAuraSelectionS2CPacket(BuffTier.STATIONARY, instrument, state.mode,
-                state.activeAuraId, state.reason, rejected, AuraRegistry.revision()), player);
+                state.getDisplayedChoiceAuraId(), state.reason, rejected, AuraRegistry.revision()), player);
     }
 
-    // --- Notes -----------------------------------------------------------------
+    // --- Notes & 1.8.0 Pattern Recognition -------------------------------------
 
+    /**
+     * 1.8.0: process a stationary player note through either legacy activity or the
+     * configured note-order invocation matcher.
+     *
+     * @return the resolved aura governing durability polarity on this note, or {@code null}
+     */
+    @Nullable
+    public static AuraPreset processPlayerNote(ServerPlayer player, NoteIdentityCapability capability,
+                                               @Nullable String canonicalNote) {
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        long now = player.level().getGameTime();
+        Identifier instrument = state.getCurrentInstrumentId();
+        ACTIVE.add(player.getUUID());
+
+        if (state.mode == SelectionMode.OFF) {
+            state.unverifiedBlocked = false;
+            state.patternAuthorizedAuraId = null;
+            state.perInvocationSpellPending = false;
+            state.patternMatcher.resetProgress();
+            state.activeAuraId = null;
+            state.window.record(now, thresholdWindow());
+            return null;
+        }
+
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, instrument);
+        if (!patCfg.requiresPattern()) {
+            state.unverifiedBlocked = false;
+            if (state.activeAuraId == null) resolve(player, state);
+            onNotePlayed(player);
+            applyAuraNow(player);
+            return state.getSelectedAura();
+        }
+
+        // Pattern-required policy (SELECTED_PATTERN or PATTERN_SELECTS_AURA).
+        return stepPatternNote(new PlayerPerformer(player, PerformerTier.STATIONARY), player, state,
+                instrument, patCfg, capability, canonicalNote, now);
+    }
+
+    /** 1.8.0: process a verified NPC note-emitter event. */
+    @Nullable
+    public static AuraPreset processNpcNote(IAuraPerformer performer, ItemStack stack, Identifier itemId,
+                                            NoteIdentityCapability capability, @Nullable String canonicalNote) {
+        LivingEntity entity = performer.entity();
+        PlayerAuraState state = getOrCreate(entity.getUUID());
+        long now = entity.level().getGameTime();
+        ACTIVE.add(entity.getUUID());
+        bindNpcInstrument(performer, state, stack, itemId);
+        if (state.mode == SelectionMode.OFF) return null;
+
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, itemId);
+        NpcPatternPolicy npcPolicy = EIServerConfig.npcPatternPolicySafe();
+        if (!patCfg.requiresPattern() || npcPolicy == NpcPatternPolicy.LEGACY_AUTOMATIC) {
+            state.window.record(now, thresholdWindow());
+            applyAuraNow(performer);
+            return state.getSelectedAura();
+        }
+        if (npcPolicy == NpcPatternPolicy.QUIET_WHEN_REQUIRED) {
+            return null;
+        }
+        return stepPatternNote(performer, null, state, itemId, patCfg, capability, canonicalNote, now);
+    }
+
+    @Nullable
+    private static AuraPreset stepPatternNote(IAuraPerformer performer, @Nullable ServerPlayer player,
+                                              PlayerAuraState state, @Nullable Identifier instrument,
+                                              ResolvedInstrumentPatterns patCfg,
+                                              NoteIdentityCapability capability,
+                                              @Nullable String canonicalNote, long now) {
+        UUID id = performer.entity().getUUID();
+        MinecraftServer server = performer.entity().level().getServer();
+
+        // Unverified / activity-only path handling.
+        if (capability != NoteIdentityCapability.NOTE_IDENTITY_VERIFIED || canonicalNote == null) {
+            if (patCfg.unverifiedFallback() == UnverifiedBackendPolicy.LEGACY_FALLBACK
+                    && (!performer.isPlayer() ? EIServerConfig.npcPatternPolicySafe() == NpcPatternPolicy.LEGACY_AUTOMATIC : true)) {
+                state.unverifiedBlocked = false;
+                if (!Objects.equals(state.activeAuraId, state.resolvedSavedAuraId)) {
+                    if (state.activeAuraId != null) {
+                        releaseEffects(server, id, state);
+                        PerformanceSpellScheduler.stopTier(id, PerformerTier.STATIONARY, StopReason.AURA_CHANGED);
+                    }
+                    state.activeAuraId = state.resolvedSavedAuraId;
+                }
+                state.window.record(now, thresholdWindow());
+                applyAuraNow(performer);
+                return state.getSelectedAura();
+            }
+            state.unverifiedBlocked = true;
+            state.lastPatternNoteTick = now;
+            if (state.patternAuthorizedAuraId == null && state.activeAuraId != null) {
+                releaseEffects(server, id, state);
+                state.activeAuraId = null;
+            }
+            return null;
+        }
+
+        state.unverifiedBlocked = false;
+        // Expire old SESSION-latched authorization if ordinary noteWindowTicks elapsed since last note.
+        if (state.patternAuthorizedAuraId != null && !state.perInvocationSpellPending
+                && !GameClock.within(now, state.window.lastNote(), noteWindow())) {
+            releaseEffects(server, id, state);
+            PerformanceSpellScheduler.stopTier(id, PerformerTier.STATIONARY, StopReason.SILENCE);
+            state.patternAuthorizedAuraId = null;
+            state.activeAuraId = null;
+        }
+
+        syncPatternMatcher(state, instrument, patCfg);
+        OrderPatternMatcher.StepOutcome outcome = state.patternMatcher.step(
+                state.sessionGeneration, canonicalNote, false, now);
+        state.lastPatternNoteTick = now;
+
+        if (outcome.isMatch()) {
+            String matchedId = outcome.matchedAuraId();
+            AuraPreset matchedPreset = matchedId == null ? null : AuraRegistry.getById(matchedId).orElse(null);
+            if (matchedPreset == null || !matchedPreset.enabled()) {
+                return null;
+            }
+            boolean switching = state.activeAuraId != null && !state.activeAuraId.equals(matchedId);
+            if (switching) {
+                releaseEffects(server, id, state);
+                PerformanceSpellScheduler.stopTier(id, PerformerTier.STATIONARY, StopReason.AURA_CHANGED);
+                state.lastImmediateApplyTick = GameClock.NEVER;
+            }
+            state.patternAuthorizedAuraId = matchedId;
+            state.activeAuraId = matchedId;
+            state.window.record(now, thresholdWindow());
+            if (player != null && patCfg.policy() == ActivationPolicy.PATTERN_SELECTS_AURA) {
+                sendSelection(player, state, false);
+            }
+
+            if (patCfg.latchScope() == PatternLatchScope.PER_INVOCATION) {
+                if (matchedPreset.isSpell()) {
+                    state.perInvocationSpellPending = true;
+                    applyAuraNow(performer);
+                } else {
+                    state.perInvocationSpellPending = false;
+                    state.lastImmediateApplyTick = GameClock.NEVER;
+                    applyAuraNow(performer);
+                    spawnAuraNotes(performer.entity(), matchedPreset,
+                            AuraApplicator.effectiveRadius(performer, matchedPreset.getEffectiveRadius()));
+                    // Single legacy pulse complete: require pattern again for next pulse.
+                    state.patternAuthorizedAuraId = null;
+                    state.activeAuraId = null;
+                    state.window.reset();
+                }
+                return matchedPreset;
+            }
+
+            state.perInvocationSpellPending = false;
+            applyAuraNow(performer);
+            return matchedPreset;
+        }
+
+        // Non-matching note: if already authorized in this live SESSION (or keeping a PER_INVOCATION
+        // spell warm during warmup), refresh the activity window; otherwise stay pending with no aura.
+        if (state.patternAuthorizedAuraId != null
+                && (patCfg.latchScope() == PatternLatchScope.SESSION || state.perInvocationSpellPending)) {
+            state.activeAuraId = state.patternAuthorizedAuraId;
+            state.window.record(now, thresholdWindow());
+            applyAuraNow(performer);
+            return state.getSelectedAura();
+        }
+
+        state.activeAuraId = null;
+        return null;
+    }
+
+    private static void syncPatternMatcher(PlayerAuraState state, @Nullable Identifier instrument,
+                                           ResolvedInstrumentPatterns patCfg) {
+        long rev = AuraRegistry.revision();
+        int resetTicks = EIServerConfig.patternInactivityResetTicksSafe();
+        Map<String, List<String>> runnable = AuraRegistry.runnablePatternsForSession(
+                BuffTier.STATIONARY, instrument, state.resolvedSavedAuraId);
+        if (state.configuredCatalogRevision != rev
+                || state.patternMatcher.sessionGeneration() != state.sessionGeneration
+                || state.patternMatcher.policy() != patCfg.policy()
+                || state.patternMatcher.domain() != patCfg.domain()) {
+            state.configuredCatalogRevision = rev;
+            state.patternMatcher.configure(state.sessionGeneration, patCfg.policy(), patCfg.domain(),
+                    state.resolvedSavedAuraId, runnable, resetTicks);
+        } else if (patCfg.policy() == ActivationPolicy.SELECTED_PATTERN) {
+            if (!Objects.equals(state.patternMatcher.selectedAuraId(), state.resolvedSavedAuraId)) {
+                state.patternMatcher.configure(state.sessionGeneration, patCfg.policy(), patCfg.domain(),
+                        state.resolvedSavedAuraId, runnable, resetTicks);
+            } else {
+                state.patternMatcher.updateSelectedAura(state.resolvedSavedAuraId, resetTicks);
+            }
+        }
+    }
+
+    /** Called by {@link PerformanceSpellScheduler} after a stationary spell commit settles. */
+    public static void onSpellInvocationCommitted(UUID performerId) {
+        PlayerAuraState state = STATES.get(performerId);
+        if (state == null || !state.perInvocationSpellPending) return;
+        state.perInvocationSpellPending = false;
+        state.patternAuthorizedAuraId = null;
+        state.activeAuraId = null;
+        state.window.reset();
+    }
+
+    /** Legacy activity-only note recording (API callers). */
     public static void onNotePlayed(ServerPlayer player) {
+        PlayerAuraState state = getOrCreate(player.getUUID());
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(
+                BuffTier.STATIONARY, state.getCurrentInstrumentId());
+        if (patCfg.requiresPattern()) {
+            processPlayerNote(player, NoteIdentityCapability.ACTIVITY_ONLY, null);
+            return;
+        }
         onNotePlayed((IAuraPerformer) new PlayerPerformer(player, PerformerTier.STATIONARY));
     }
 
     /**
-     * Record one played note. Players resolve their choice through the session;
-     * NPCs (no UI) resolve their stored companion choice or the held instrument's
-     * default.
+     * Record one played note on an activity-authorized path.
      */
     public static void onNotePlayed(IAuraPerformer performer) {
         LivingEntity entity = performer.entity();
         PlayerAuraState state = getOrCreate(entity.getUUID());
+        if (!performer.isPlayer()) {
+            ItemStack stack = performer.instrumentStack();
+            Identifier itemId = stack.isEmpty() ? null : BuiltInRegistries.ITEM.getKey(stack.getItem());
+            if (itemId != null) {
+                ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, itemId);
+                if (patCfg.requiresPattern() && EIServerConfig.npcPatternPolicySafe() != NpcPatternPolicy.LEGACY_AUTOMATIC) {
+                    return;
+                }
+                bindNpcInstrument(performer, state, stack, itemId);
+            }
+        }
         state.window.record(entity.level().getGameTime(), thresholdWindow());
         ACTIVE.add(entity.getUUID());
-        if (!performer.isPlayer()) bindNpcInstrument(performer, state);
     }
 
     /** NPC performers: bind the held instrument and resolve their (companion) choice or the default. */
-    private static void bindNpcInstrument(IAuraPerformer performer, PlayerAuraState state) {
-        net.minecraft.world.item.ItemStack stack = performer.instrumentStack();
-        if (stack.isEmpty()) return;
-        Identifier itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        if (itemId == null) return;
+    private static void bindNpcInstrument(IAuraPerformer performer, PlayerAuraState state,
+                                          ItemStack stack, Identifier itemId) {
         LivingEntity entity = performer.entity();
         InstrumentSession session = new InstrumentSession(itemId, performer.instrumentHand(), null, entity.level().dimension());
-        if (state.session != null && state.session.sameAs(session) && state.activeAuraId != null) return;
-        if (state.session != null && !state.session.sameAs(session)) {
+        if (state.session != null && state.session.sameAs(session) && state.boundStackRef == stack && state.resolvedSavedAuraId != null) {
+            return;
+        }
+        if (state.session != null && (!state.session.sameAs(session) || state.boundStackRef != stack)) {
             releaseEffects(entity.level().getServer(), entity.getUUID(), state);
             state.window.reset();
-            state.window.record(entity.level().getGameTime(), thresholdWindow());
+            state.bumpGenerationAndResetPattern();
         }
         state.session = session;
+        state.boundStackRef = stack;
         AuraSelections.Choice choice = AuraSelections.get(entity.level().getServer())
                 .get(entity.getUUID(), BuffTier.STATIONARY, itemId);
         state.mode = choice.mode();
         state.explicitAuraId = choice.auraId();
-        resolve(entity.getUUID(), null, state);
+        resolve(entity.getUUID(), null, state, false);
     }
 
     /**
-     * Apply the running aura to nearby targets now (per note). The first qualifying
-     * note applies immediately; later calls within
-     * {@code general.immediateApplyMinIntervalTicks} are coalesced (every note still
-     * counts toward activation and wear). Spell auras feed the scheduler instead.
+     * Apply the running aura to nearby targets now (per note).
      */
     public static void applyAuraNow(ServerPlayer player) {
         applyAuraNow((IAuraPerformer) new PlayerPerformer(player, PerformerTier.STATIONARY));
@@ -386,7 +772,11 @@ public class AuraManager {
         LivingEntity entity = performer.entity();
         PlayerAuraState state = STATES.get(entity.getUUID());
         if (state == null) return;
-        if (state.activeAuraId == null && !performer.isPlayer()) bindNpcInstrument(performer, state);
+        if (state.activeAuraId == null && !performer.isPlayer()) {
+            ItemStack stack = performer.instrumentStack();
+            Identifier itemId = stack.isEmpty() ? null : BuiltInRegistries.ITEM.getKey(stack.getItem());
+            if (itemId != null) bindNpcInstrument(performer, state, stack, itemId);
+        }
         long now = entity.level().getGameTime();
         if (!state.isActive(now)) return;
         Optional<AuraPreset> current = AuraRegistry.getById(state.activeAuraId);
@@ -410,9 +800,13 @@ public class AuraManager {
             releaseEffects(player.level().getServer(), player.getUUID(), state);
             state.instrumentOpen = false;
             state.session = null;
+            state.boundStackRef = null;
+            state.boundHotbarSlot = -1;
             state.activeAuraId = null;
+            state.resolvedSavedAuraId = null;
             state.window.reset();
             state.lastImmediateApplyTick = GameClock.NEVER;
+            state.bumpGenerationAndResetPattern();
         }
         ACTIVE.remove(player.getUUID());
         PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.CLOSED);
@@ -448,20 +842,26 @@ public class AuraManager {
     }
 
     /**
-     * Registry republished (reload, provider refresh, operator edit): re-resolve every
-     * performer's choice against the new data and resync players whose aura changed.
+     * Registry republished (reload, provider refresh, operator edit, seed reroll):
+     * invalidate stale pattern authorizations/progress, re-resolve every performer's
+     * choice against the new data, and resync players.
      */
     public static void reconcileAll(MinecraftServer server) {
         for (Map.Entry<UUID, PlayerAuraState> e : STATES.entrySet()) {
             PlayerAuraState state = e.getValue();
             if (state.session == null) continue;
+            // Catalog/mapping generation changed: clear partial recognition and stale pattern unlock.
+            state.bumpGenerationAndResetPattern();
             ServerPlayer player = server.getPlayerList().getPlayer(e.getKey());
             if (player != null) {
                 AuraSelections.Choice choice = AuraSelections.get(server)
                         .get(player.getUUID(), BuffTier.STATIONARY, state.session.instrumentId());
                 state.mode = choice.mode();
                 state.explicitAuraId = choice.auraId();
-                if (resolve(player, state)) state.lastImmediateApplyTick = GameClock.NEVER;
+                if (resolve(player, state)) {
+                    PerformanceSpellScheduler.stopTier(player.getUUID(), PerformerTier.STATIONARY, StopReason.RELOAD);
+                    state.lastImmediateApplyTick = GameClock.NEVER;
+                }
                 sendSelection(player, state, false);
             } else {
                 String before = state.activeAuraId;
@@ -511,12 +911,21 @@ public class AuraManager {
             }
             ServerPlayer player = level.getServer().getPlayerList().getPlayer(musicianId);
             if (player == null || player.level() != level) continue; // NPCs are note-driven
-            if (!validatePlacedSession(player, state)) {
+            if (!validatePlacedSession(player, state) || !validateHeldSession(player, state)) {
                 onInstrumentClose(player);
                 continue;
             }
             boolean active = state.isActive(gameTime);
             if (!active) {
+                if (state.patternAuthorizedAuraId != null && !state.perInvocationSpellPending) {
+                    // Session authorization expired after ordinary inactivity: require pattern again.
+                    state.patternAuthorizedAuraId = null;
+                    ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(
+                            BuffTier.STATIONARY, state.getCurrentInstrumentId());
+                    if (patCfg.requiresPattern()) {
+                        state.activeAuraId = null;
+                    }
+                }
                 if (state.wasActive) {
                     state.wasActive = false;
                     releaseEffects(level.getServer(), musicianId, state);
@@ -545,6 +954,23 @@ public class AuraManager {
         }
     }
 
+    /** A held-instrument session invalidates if the bound stack was dropped, moved, or swapped. */
+    private static boolean validateHeldSession(ServerPlayer player, PlayerAuraState state) {
+        InstrumentSession s = state.session;
+        if (s == null || s.isPlaced()) return true;
+        if (s.hand() != null) {
+            ItemStack inHand = player.getItemInHand(s.hand());
+            if (inHand.isEmpty() || !s.instrumentId().equals(BuiltInRegistries.ITEM.getKey(inHand.getItem()))) {
+                return false;
+            }
+            int slot = s.hand() == InteractionHand.MAIN_HAND ? player.getInventory().getSelectedSlot() : -1;
+            if (state.boundStackRef != null && (inHand != state.boundStackRef || slot != state.boundHotbarSlot)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** A placed-instrument session ends when the block is gone or the player walked away. */
     private static boolean validatePlacedSession(ServerPlayer player, PlayerAuraState state) {
         InstrumentSession s = state.session;
@@ -564,12 +990,6 @@ public class AuraManager {
         return player.distanceToSqr(s.blockPos().getCenter()) <= r * r;
     }
 
-    /**
-     * True when {@code state} at a placed block position represents a valid active instrument:
-     * non-air, not an empty {@code evenmoreinstruments:keyboard_stand} ({@code has_keyboard=false}),
-     * and either matching {@code instrumentId} directly ({@link #isMatchingPlacedBlock}) or owning
-     * a block entity in the same namespace as {@code instrumentId}.
-     */
     public static boolean isValidPlacedBlockState(@Nullable Identifier instrumentId,
                                                   @Nullable Identifier blockId,
                                                   net.minecraft.world.level.block.state.BlockState state) {
@@ -588,7 +1008,6 @@ public class AuraManager {
                 || (state.hasBlockEntity() && blockId.getNamespace().equals(instrumentId.getNamespace()));
     }
 
-    /** True when {@code blockId} matches {@code instrumentId} (including {@code keyboard_stand} -> {@code keyboard}). */
     public static boolean isMatchingPlacedBlock(@Nullable Identifier instrumentId, @Nullable Identifier blockId) {
         if (instrumentId == null || blockId == null) return false;
         if (instrumentId.equals(blockId)) return true;
@@ -603,6 +1022,7 @@ public class AuraManager {
         for (Map.Entry<UUID, PlayerAuraState> e : STATES.entrySet()) {
             releaseEffects(server, e.getKey(), e.getValue());
             e.getValue().wasActive = false;
+            e.getValue().bumpGenerationAndResetPattern();
         }
         PerformanceSpellScheduler.invalidateAll(reason);
         MobileBridge.releaseAll(server);
@@ -639,10 +1059,6 @@ public class AuraManager {
         spawnAuraNotes((LivingEntity) source, aura, radius);
     }
 
-    /**
-     * Aura-note particle plume around a performer (players at +0.5 above the feet,
-     * NPCs at head height). Nothing is spawned while the master switch is off.
-     */
     public static void spawnAuraNotes(LivingEntity source, AuraPreset aura, int radius) {
         if (!(source.level() instanceof ServerLevel level)) return;
         if (!EIServerConfig.aurasEnabledSafe()) return;

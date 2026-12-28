@@ -3,6 +3,7 @@ package com.crims.effectiveinstruments.command;
 import com.crims.effectiveinstruments.aura.AuraManager;
 import com.crims.effectiveinstruments.aura.AuraPreset;
 import com.crims.effectiveinstruments.aura.AuraRegistry;
+import com.crims.effectiveinstruments.aura.AuraSchema;
 import com.crims.effectiveinstruments.aura.AuraSelections;
 import com.crims.effectiveinstruments.aura.BuffTier;
 import com.crims.effectiveinstruments.aura.InstrumentAuraMapping;
@@ -16,6 +17,17 @@ import com.crims.effectiveinstruments.config.EIServerConfig;
 import com.crims.effectiveinstruments.config.InstrumentDurabilityConfig;
 import com.crims.effectiveinstruments.data.AuraDataSources;
 import com.crims.effectiveinstruments.data.WorldMappingOverrides;
+import com.crims.effectiveinstruments.data.WorldPatternSeed;
+import com.crims.effectiveinstruments.melody.ActivationPolicy;
+import com.crims.effectiveinstruments.melody.BackendCapabilityMatrix;
+import com.crims.effectiveinstruments.melody.HintVisibility;
+import com.crims.effectiveinstruments.melody.InstrumentPatternConfig;
+import com.crims.effectiveinstruments.melody.NoteDomain;
+import com.crims.effectiveinstruments.melody.PatternGenerator;
+import com.crims.effectiveinstruments.melody.PatternLatchScope;
+import com.crims.effectiveinstruments.melody.PatternSpec;
+import com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns;
+import com.crims.effectiveinstruments.melody.UnverifiedBackendPolicy;
 import com.crims.effectiveinstruments.performer.IAuraPerformer;
 import com.crims.effectiveinstruments.performer.InstrumentEligibility;
 import com.crims.effectiveinstruments.performer.OwnerResolver;
@@ -24,11 +36,11 @@ import com.crims.effectiveinstruments.performer.PerformerTier;
 import com.crims.effectiveinstruments.performer.ai.CompanionSettings;
 import com.crims.effectiveinstruments.performer.ai.PlayInstrumentGoal;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -53,6 +65,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -60,27 +73,21 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 1.7.0 command surface (handoff §6, §8A, §8B):
+ * 1.7.0 / 1.8.0 command surface:
  * <ul>
- *   <li>{@code aura [default|off|<aura>]} — any player: inspect the held instrument's
- *       choices (clickable) and choose one. Keyboard-free alternative to the selector.</li>
- *   <li>{@code mapping …} — operators: inspect an instrument's mapping and where it
- *       came from; stage an edit (default / allow / disallow), preview it, apply it to
- *       the world's operator layer, discard it, remove a row, undo the previous apply,
- *       and export the tier's mapping as datapack JSON. Refused while
- *       {@code general.allowOperatorMappingEdits} is false.</li>
- *   <li>{@code reset-mappings [stationary|mobile] [preview|confirm|restore]} —
- *       operators: preview what removing the config override file changes, back it up
- *       and remove it, or restore the newest backup.</li>
- *   <li>{@code bard <entity> [info|mode automatic|quiet|play|aura …]} — the NPC's owner
- *       or an operator (ownerless performers: operators only).</li>
- *   <li>{@code data} — operators: data layers, counts and the last rebuild's problems.</li>
+ *   <li>{@code aura [default|off|guide|<aura>]} — any player: inspect the held
+ *       instrument's choices, view allowed melodic pattern guides, and choose one.</li>
+ *   <li>{@code mapping …} — operators: inspect, stage edits (default, allow, disallow,
+ *       policy, fallback, hints, latch, fixed/generated patterns), preview, apply,
+ *       discard, remove, undo, export (schema v2 or v3), and manage the world pattern seed.</li>
+ *   <li>{@code reset-mappings}, {@code bard}, {@code data}.</li>
  * </ul>
  */
 public final class PerformanceCommands {
 
     /** Staged mapping edits per command source. */
-    private record Staged(BuffTier tier, String instrument, String defaultId, List<String> allowed) {}
+    private record Staged(BuffTier tier, String instrument, String defaultId, List<String> allowed,
+                          InstrumentPatternConfig patternConfig) {}
 
     private static final Map<String, Staged> STAGED = new HashMap<>();
 
@@ -89,7 +96,8 @@ public final class PerformanceCommands {
     public static LiteralArgumentBuilder<CommandSourceStack> aura() {
         return Commands.literal("aura")
                 .requires(s -> s.hasPermission(0))
-                .executes(ctx -> auraInspect(ctx.getSource()))
+                .executes(ctx -> auraInspect(ctx.getSource(), false))
+                .then(Commands.literal("guide").executes(ctx -> auraInspect(ctx.getSource(), true)))
                 .then(Commands.literal("default").executes(ctx -> auraChoose(ctx.getSource(), AuraSelections.Choice.DEFAULT)))
                 .then(Commands.literal("off").executes(ctx -> auraChoose(ctx.getSource(), AuraSelections.Choice.OFF)))
                 .then(Commands.argument("aura", StringArgumentType.word())
@@ -117,7 +125,7 @@ public final class PerformanceCommands {
         return null;
     }
 
-    private static int auraInspect(CommandSourceStack source) {
+    private static int auraInspect(CommandSourceStack source, boolean guideOnly) {
         if (!(source.getEntity() instanceof ServerPlayer player)) {
             source.sendFailure(Component.literal("Run as a player holding an instrument."));
             return 0;
@@ -129,22 +137,61 @@ public final class PerformanceCommands {
         }
         AuraSelections.Choice choice = AuraSelections.get(player.getServer()).get(player.getUUID(), h.tier(), h.instrument());
         SelectionRules.Outcome out = AuraRegistry.resolveChoice(h.tier(), h.instrument(), choice);
+        ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(h.tier(), h.instrument());
+
         source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.aura.header", h.instrument().toString(),
                 tierName(h.tier())).withStyle(ChatFormatting.GOLD), false);
         source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.aura.current",
                 choice.mode().serializedName(), out.auraId() == null ? "—" : out.auraId(),
                 out.reason().name().toLowerCase(Locale.ROOT)).withStyle(ChatFormatting.GRAY), false);
-        MutableComponent line = Component.literal("");
-        line.append(clickable("[Default]", "/effectiveinstruments aura default", ChatFormatting.YELLOW));
-        line.append(" ");
-        line.append(clickable("[Off]", "/effectiveinstruments aura off", ChatFormatting.WHITE));
+
         List<AuraPreset> allowed = AuraRegistry.allowedPresets(h.tier(), table(h.tier()).view(h.instrument()));
-        for (AuraPreset p : allowed) {
+        if (!guideOnly) {
+            MutableComponent line = Component.literal("");
+            line.append(clickable("[Default]", "/effectiveinstruments aura default", ChatFormatting.YELLOW));
             line.append(" ");
-            line.append(clickable("[" + (p.isOffensive() ? "▼ " : "▲ ") + p.displayName().getString() + "]",
-                    "/effectiveinstruments aura " + p.id(), p.isOffensive() ? ChatFormatting.RED : ChatFormatting.GREEN));
+            line.append(clickable("[Off]", "/effectiveinstruments aura off", ChatFormatting.WHITE));
+            for (AuraPreset p : allowed) {
+                line.append(" ");
+                line.append(clickable("[" + (p.isOffensive() ? "▼ " : "▲ ") + p.displayName().getString() + "]",
+                        "/effectiveinstruments aura " + p.id(), p.isOffensive() ? ChatFormatting.RED : ChatFormatting.GREEN));
+            }
+            source.sendSuccess(() -> line, false);
         }
-        source.sendSuccess(() -> line, false);
+
+        if (patCfg.requiresPattern()) {
+            source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.aura.pattern_policy",
+                    patCfg.policy().name(), patCfg.domain().id()).withStyle(ChatFormatting.AQUA), false);
+            HintVisibility vis = patCfg.hintVisibility();
+            boolean isOp = source.hasPermission(2);
+            Map<String, List<String>> activeMap = AuraRegistry.runnablePatternsForSession(h.tier(), h.instrument(), out.auraId());
+            for (AuraPreset p : allowed) {
+                List<String> seq = patCfg.anyPatternFor(p.id());
+                if (seq == null) seq = activeMap.get(p.id());
+                if (seq == null) continue;
+                final List<String> finalSeq = seq;
+                if (vis == HintVisibility.FULL) {
+                    source.sendSuccess(() -> Component.literal("  " + (p.isOffensive() ? "▼ " : "▲ ")
+                                    + p.displayName().getString() + ": " + String.join(" → ", finalSeq))
+                            .withStyle(ChatFormatting.GRAY), false);
+                } else if (vis == HintVisibility.PROGRESS_ONLY) {
+                    source.sendSuccess(() -> Component.literal("  " + (p.isOffensive() ? "▼ " : "▲ ")
+                                    + p.displayName().getString() + ": " + finalSeq.size()
+                                    + " ordered notes (memorization mode" + (isOp ? "; OP inspect available via mapping inspect" : "") + ")")
+                            .withStyle(ChatFormatting.GRAY), false);
+                } else {
+                    source.sendSuccess(() -> Component.literal("  " + (p.isOffensive() ? "▼ " : "▲ ")
+                                    + p.displayName().getString() + ": hidden sequence")
+                            .withStyle(ChatFormatting.DARK_GRAY), false);
+                }
+            }
+            source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.aura.practice_tip")
+                    .withStyle(ChatFormatting.DARK_GRAY), false);
+        } else if (guideOnly) {
+            source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.aura.legacy_mode")
+                    .withStyle(ChatFormatting.GRAY), false);
+        }
+
         if (table(h.tier()).get(h.instrument()) == null) {
             source.sendSuccess(() -> Component.translatable("selector.effectiveinstruments.reason.no_mapping")
                     .withStyle(ChatFormatting.DARK_GRAY), false);
@@ -195,6 +242,46 @@ public final class PerformanceCommands {
                     .executes(ctx -> mappingRemove(ctx.getSource(), t, ResourceLocationArgument.getId(ctx, "instrument")))));
             export.then(Commands.literal(tierName(t)).executes(ctx -> mappingExport(ctx.getSource(), t)));
         }
+
+        LiteralArgumentBuilder<CommandSourceStack> patternNode = Commands.literal("pattern")
+                .then(Commands.literal("fixed")
+                        .then(Commands.argument("aura", StringArgumentType.word()).suggests(PerformanceCommands::suggestStagedAuras)
+                                .then(Commands.argument("notes", StringArgumentType.greedyString())
+                                        .executes(ctx -> mappingPatternFixed(ctx.getSource(),
+                                                StringArgumentType.getString(ctx, "aura"),
+                                                StringArgumentType.getString(ctx, "notes"))))))
+                .then(Commands.literal("generated")
+                        .then(Commands.argument("aura", StringArgumentType.word()).suggests(PerformanceCommands::suggestStagedAuras)
+                                .executes(ctx -> mappingPatternGenerated(ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "aura"),
+                                        EIServerConfig.defaultGeneratedLengthSafe()))
+                                .then(Commands.argument("length", IntegerArgumentType.integer(PatternGenerator.MIN_LENGTH, PatternGenerator.MAX_LENGTH))
+                                        .executes(ctx -> mappingPatternGenerated(ctx.getSource(),
+                                                StringArgumentType.getString(ctx, "aura"),
+                                                IntegerArgumentType.getInteger(ctx, "length"))))))
+                .then(Commands.literal("auto")
+                        .then(Commands.literal("off").executes(ctx -> mappingPatternAuto(ctx.getSource(), false, PatternGenerator.DEFAULT_LENGTH)))
+                        .then(Commands.literal("on")
+                                .executes(ctx -> mappingPatternAuto(ctx.getSource(), true, EIServerConfig.defaultGeneratedLengthSafe()))
+                                .then(Commands.argument("length", IntegerArgumentType.integer(PatternGenerator.MIN_LENGTH, PatternGenerator.MAX_LENGTH))
+                                        .executes(ctx -> mappingPatternAuto(ctx.getSource(), true,
+                                                IntegerArgumentType.getInteger(ctx, "length"))))))
+                .then(Commands.literal("clear")
+                        .executes(ctx -> mappingPatternClear(ctx.getSource(), null))
+                        .then(Commands.literal("all").executes(ctx -> mappingPatternClear(ctx.getSource(), null)))
+                        .then(Commands.argument("aura", StringArgumentType.word()).suggests(PerformanceCommands::suggestStagedAuras)
+                                .executes(ctx -> mappingPatternClear(ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "aura")))));
+
+        LiteralArgumentBuilder<CommandSourceStack> seedNode = Commands.literal("seed")
+                .executes(ctx -> mappingSeedShow(ctx.getSource()))
+                .then(Commands.literal("show").executes(ctx -> mappingSeedShow(ctx.getSource())))
+                .then(Commands.literal("reroll").executes(ctx -> mappingSeedReroll(ctx.getSource())))
+                .then(Commands.literal("set")
+                        .then(Commands.argument("value", StringArgumentType.word())
+                                .executes(ctx -> mappingSeedSet(ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "value")))));
+
         return Commands.literal("mapping")
                 .requires(s -> s.hasPermission(2))
                 .then(inspect)
@@ -208,6 +295,28 @@ public final class PerformanceCommands {
                 .then(Commands.literal("disallow")
                         .then(Commands.argument("aura", StringArgumentType.word()).suggests(PerformanceCommands::suggestStagedAuras)
                                 .executes(ctx -> mappingAllow(ctx.getSource(), StringArgumentType.getString(ctx, "aura"), false))))
+                .then(Commands.literal("policy")
+                        .then(Commands.argument("policy", StringArgumentType.word())
+                                .suggests((c, b) -> SharedSuggestionProvider.suggest(
+                                        List.of("default", "LEGACY_ACTIVITY", "SELECTED_PATTERN", "PATTERN_SELECTS_AURA"), b))
+                                .executes(ctx -> mappingPolicy(ctx.getSource(), StringArgumentType.getString(ctx, "policy")))))
+                .then(Commands.literal("fallback")
+                        .then(Commands.argument("fallback", StringArgumentType.word())
+                                .suggests((c, b) -> SharedSuggestionProvider.suggest(
+                                        List.of("default", "REQUIRE_MANUAL_VERIFIED", "LEGACY_FALLBACK"), b))
+                                .executes(ctx -> mappingFallback(ctx.getSource(), StringArgumentType.getString(ctx, "fallback")))))
+                .then(Commands.literal("hints")
+                        .then(Commands.argument("visibility", StringArgumentType.word())
+                                .suggests((c, b) -> SharedSuggestionProvider.suggest(
+                                        List.of("default", "FULL", "PROGRESS_ONLY", "HIDDEN"), b))
+                                .executes(ctx -> mappingHints(ctx.getSource(), StringArgumentType.getString(ctx, "visibility")))))
+                .then(Commands.literal("latch")
+                        .then(Commands.argument("scope", StringArgumentType.word())
+                                .suggests((c, b) -> SharedSuggestionProvider.suggest(
+                                        List.of("default", "SESSION", "PER_INVOCATION"), b))
+                                .executes(ctx -> mappingLatch(ctx.getSource(), StringArgumentType.getString(ctx, "scope")))))
+                .then(patternNode)
+                .then(seedNode)
                 .then(Commands.literal("preview").executes(ctx -> mappingPreview(ctx.getSource())))
                 .then(Commands.literal("apply").executes(ctx -> mappingApply(ctx.getSource())))
                 .then(Commands.literal("discard").executes(ctx -> {
@@ -227,6 +336,7 @@ public final class PerformanceCommands {
 
     private static int mappingInspect(CommandSourceStack source, BuffTier tier, ResourceLocation instrument) {
         MappingAssembler.Entry e = table(tier).get(instrument);
+        ResolvedInstrumentPatterns resolved = AuraRegistry.resolvedPatterns(tier, instrument);
         source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.mapping.header", instrument.toString(),
                 tierName(tier)).withStyle(ChatFormatting.GOLD), false);
         if (e == null) {
@@ -236,6 +346,20 @@ public final class PerformanceCommands {
             source.sendSuccess(() -> Component.literal("default=" + e.defaultId() + " allowed=" + e.allowed()), false);
             source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.mapping.source", e.source())
                     .withStyle(ChatFormatting.GRAY), false);
+        }
+        source.sendSuccess(() -> Component.literal("melodic: policy=" + resolved.policy()
+                        + " domain=" + resolved.domain().id()
+                        + " fallback=" + resolved.unverifiedFallback()
+                        + " hints=" + resolved.hintVisibility()
+                        + " latch=" + resolved.latchScope())
+                .withStyle(ChatFormatting.AQUA), false);
+        if (!resolved.allPatterns().isEmpty()) {
+            for (Map.Entry<String, List<String>> pe : resolved.allPatterns().entrySet()) {
+                boolean runnable = resolved.runnablePatterns().containsKey(pe.getKey());
+                source.sendSuccess(() -> Component.literal("  pattern[" + pe.getKey() + "]: "
+                                + String.join(" → ", pe.getValue()) + (runnable ? "" : " (inactive)"))
+                        .withStyle(runnable ? ChatFormatting.GRAY : ChatFormatting.DARK_GRAY), false);
+            }
         }
         JsonObject row = WorldMappingOverrides.row(tier, instrument.toString());
         if (row != null) {
@@ -253,8 +377,9 @@ public final class PerformanceCommands {
     private static int mappingEdit(CommandSourceStack source, BuffTier tier, ResourceLocation instrument) {
         if (!editsAllowed(source)) return 0;
         MappingAssembler.Entry e = table(tier).get(instrument);
-        Staged staged = e == null ? new Staged(tier, instrument.toString(), "", new ArrayList<>())
-                : new Staged(tier, instrument.toString(), e.defaultId(), new ArrayList<>(e.allowed()));
+        Staged staged = e == null
+                ? new Staged(tier, instrument.toString(), "", new ArrayList<>(), InstrumentPatternConfig.NONE)
+                : new Staged(tier, instrument.toString(), e.defaultId(), new ArrayList<>(e.allowed()), e.patternConfig());
         STAGED.put(key(source), staged);
         source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.mapping.editing",
                 instrument.toString(), tierName(tier)), false);
@@ -274,7 +399,7 @@ public final class PerformanceCommands {
         List<String> allowed = new ArrayList<>(s.allowed());
         allowed.remove(aura);
         allowed.add(0, aura);
-        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), aura, allowed));
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), aura, allowed, s.patternConfig()));
         return mappingPreview(source);
     }
 
@@ -282,6 +407,7 @@ public final class PerformanceCommands {
         Staged s = staged(source);
         if (s == null || !editsAllowed(source)) return 0;
         List<String> allowed = new ArrayList<>(s.allowed());
+        InstrumentPatternConfig pcfg = s.patternConfig();
         if (allow) {
             if (!allowed.contains(aura)) allowed.add(aura);
         } else {
@@ -290,9 +416,202 @@ public final class PerformanceCommands {
                 return 0;
             }
             allowed.remove(aura);
+            if (pcfg.explicitPatterns().containsKey(aura)) {
+                Map<String, PatternSpec> nextMap = new LinkedHashMap<>(pcfg.explicitPatterns());
+                nextMap.remove(aura);
+                pcfg = new InstrumentPatternConfig(pcfg.activationPolicy(), pcfg.unverifiedFallback(),
+                        pcfg.hintVisibility(), pcfg.latchScope(), pcfg.declaredDomain(), nextMap, pcfg.autoGenerate());
+            }
         }
-        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), allowed));
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), allowed, pcfg));
         return mappingPreview(source);
+    }
+
+    private static int mappingPolicy(CommandSourceStack source, String raw) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        ActivationPolicy pol = "default".equalsIgnoreCase(raw) ? null : ActivationPolicy.parseLenient(raw);
+        if (!"default".equalsIgnoreCase(raw) && pol == null) {
+            source.sendFailure(Component.literal("Unknown activationPolicy '" + raw
+                    + "' (expected default, LEGACY_ACTIVITY, SELECTED_PATTERN, or PATTERN_SELECTS_AURA)."));
+            return 0;
+        }
+        InstrumentPatternConfig p = s.patternConfig();
+        InstrumentPatternConfig next = new InstrumentPatternConfig(pol, p.unverifiedFallback(), p.hintVisibility(),
+                p.latchScope(), p.declaredDomain(), p.explicitPatterns(), p.autoGenerate());
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingFallback(CommandSourceStack source, String raw) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        UnverifiedBackendPolicy fb = "default".equalsIgnoreCase(raw) ? null : UnverifiedBackendPolicy.parseLenient(raw);
+        if (!"default".equalsIgnoreCase(raw) && fb == null) {
+            source.sendFailure(Component.literal("Unknown unverifiedFallback '" + raw
+                    + "' (expected default, REQUIRE_MANUAL_VERIFIED, or LEGACY_FALLBACK)."));
+            return 0;
+        }
+        InstrumentPatternConfig p = s.patternConfig();
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), fb, p.hintVisibility(),
+                p.latchScope(), p.declaredDomain(), p.explicitPatterns(), p.autoGenerate());
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingHints(CommandSourceStack source, String raw) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        HintVisibility vis = "default".equalsIgnoreCase(raw) ? null : HintVisibility.parseLenient(raw);
+        if (!"default".equalsIgnoreCase(raw) && vis == null) {
+            source.sendFailure(Component.literal("Unknown hintVisibility '" + raw
+                    + "' (expected default, FULL, PROGRESS_ONLY, or HIDDEN)."));
+            return 0;
+        }
+        InstrumentPatternConfig p = s.patternConfig();
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), p.unverifiedFallback(), vis,
+                p.latchScope(), p.declaredDomain(), p.explicitPatterns(), p.autoGenerate());
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingLatch(CommandSourceStack source, String raw) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        PatternLatchScope latch = "default".equalsIgnoreCase(raw) ? null : PatternLatchScope.parseLenient(raw);
+        if (!"default".equalsIgnoreCase(raw) && latch == null) {
+            source.sendFailure(Component.literal("Unknown latchScope '" + raw
+                    + "' (expected default, SESSION, or PER_INVOCATION)."));
+            return 0;
+        }
+        InstrumentPatternConfig p = s.patternConfig();
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), p.unverifiedFallback(),
+                p.hintVisibility(), latch, p.declaredDomain(), p.explicitPatterns(), p.autoGenerate());
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingPatternFixed(CommandSourceStack source, String aura, String rawNotes) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        NoteDomain domain = s.patternConfig().declaredDomain() != null
+                ? s.patternConfig().declaredDomain()
+                : NoteDomain.forInstrument(s.instrument(), s.tier());
+        String[] parts = rawNotes.trim().split("[\\s,]+");
+        if (parts.length < PatternGenerator.MIN_LENGTH || parts.length > PatternGenerator.MAX_LENGTH) {
+            source.sendFailure(Component.literal("Pattern length must be between "
+                    + PatternGenerator.MIN_LENGTH + " and " + PatternGenerator.MAX_LENGTH + " notes."));
+            return 0;
+        }
+        List<String> normalized = new ArrayList<>(parts.length);
+        for (String tok : parts) {
+            String norm = domain.normalizeToken(tok);
+            if (norm == null) {
+                source.sendFailure(Component.literal("Note '" + tok + "' is not valid in domain "
+                        + domain.id() + " (playable tokens e.g. " + domain.defaultGeneratorAlphabet() + ")."));
+                return 0;
+            }
+            normalized.add(norm);
+        }
+        InstrumentPatternConfig p = s.patternConfig();
+        Map<String, PatternSpec> map = new LinkedHashMap<>(p.explicitPatterns());
+        map.put(aura, PatternSpec.fixed(normalized));
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), p.unverifiedFallback(),
+                p.hintVisibility(), p.latchScope(), p.declaredDomain(), map, p.autoGenerate());
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingPatternGenerated(CommandSourceStack source, String aura, int length) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        InstrumentPatternConfig p = s.patternConfig();
+        Map<String, PatternSpec> map = new LinkedHashMap<>(p.explicitPatterns());
+        map.put(aura, PatternSpec.generated(length));
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), p.unverifiedFallback(),
+                p.hintVisibility(), p.latchScope(), p.declaredDomain(), map, p.autoGenerate());
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingPatternAuto(CommandSourceStack source, boolean enabled, int length) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        InstrumentPatternConfig p = s.patternConfig();
+        InstrumentPatternConfig.GeneratorRule rule = enabled
+                ? InstrumentPatternConfig.GeneratorRule.ofLength(length)
+                : null;
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), p.unverifiedFallback(),
+                p.hintVisibility(), p.latchScope(), p.declaredDomain(), p.explicitPatterns(), rule);
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingPatternClear(CommandSourceStack source, @Nullable String aura) {
+        Staged s = staged(source);
+        if (s == null || !editsAllowed(source)) return 0;
+        InstrumentPatternConfig p = s.patternConfig();
+        Map<String, PatternSpec> map = new LinkedHashMap<>(p.explicitPatterns());
+        InstrumentPatternConfig.GeneratorRule rule = p.autoGenerate();
+        if (aura == null) {
+            map.clear();
+            rule = null;
+        } else {
+            map.remove(aura);
+        }
+        InstrumentPatternConfig next = new InstrumentPatternConfig(p.activationPolicy(), p.unverifiedFallback(),
+                p.hintVisibility(), p.latchScope(), p.declaredDomain(), map, rule);
+        STAGED.put(key(source), new Staged(s.tier(), s.instrument(), s.defaultId(), s.allowed(), next));
+        return mappingPreview(source);
+    }
+
+    private static int mappingSeedShow(CommandSourceStack source) {
+        source.sendSuccess(() -> Component.literal("World pattern seed fingerprint: "
+                        + WorldPatternSeed.shortFingerprint()
+                        + " (persisted=" + WorldPatternSeed.isPersisted()
+                        + ", algo=v" + PatternGenerator.ALGORITHM_VERSION + ")")
+                .withStyle(ChatFormatting.AQUA), false);
+        return 1;
+    }
+
+    private static int mappingSeedReroll(CommandSourceStack source) {
+        if (!editsAllowed(source)) return 0;
+        try {
+            WorldPatternSeed.reroll(source.getTextName());
+        } catch (Exception e) {
+            source.sendFailure(Component.literal("Failed to reroll pattern seed: " + e.getMessage()));
+            return 0;
+        }
+        AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+        source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.mapping.seed_rerolled",
+                WorldPatternSeed.shortFingerprint()).withStyle(ChatFormatting.GREEN), true);
+        return 1;
+    }
+
+    private static int mappingSeedSet(CommandSourceStack source, String raw) {
+        if (!editsAllowed(source)) return 0;
+        long parsed;
+        try {
+            String trimmed = raw.trim();
+            if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
+                parsed = Long.parseUnsignedLong(trimmed.substring(2), 16);
+            } else {
+                parsed = Long.parseLong(trimmed);
+            }
+        } catch (NumberFormatException e) {
+            source.sendFailure(Component.literal("Invalid seed '" + raw + "' (use a signed 64-bit integer or 0x<hex>)."));
+            return 0;
+        }
+        try {
+            WorldPatternSeed.setSeed(parsed, source.getTextName());
+        } catch (Exception e) {
+            source.sendFailure(Component.literal("Failed to save pattern seed: " + e.getMessage()));
+            return 0;
+        }
+        AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+        source.sendSuccess(() -> Component.translatable("command.effectiveinstruments.mapping.seed_set",
+                WorldPatternSeed.shortFingerprint()).withStyle(ChatFormatting.GREEN), true);
+        return 1;
     }
 
     /** Validate a staged edit exactly as the registry would; returns the problems. */
@@ -303,10 +622,17 @@ public final class PerformanceCommands {
             return problems;
         }
         MappingAssembler.Report report = new MappingAssembler.Report();
-        Map<String, MappingAssembler.Entry> acc = new java.util.LinkedHashMap<>();
-        MappingAssembler.apply(acc, List.of(new MappingAssembler.Row(s.instrument(), s.defaultId(), s.allowed(), false)),
-                WorldMappingOverrides.SOURCE_LABEL, MappingAssembler.LegacyPolicy.NONE,
-                id -> AuraRegistry.getSourceById(id).map(p -> p.supports(s.tier())).orElse(null), tierName(s.tier()), report);
+        Map<String, MappingAssembler.Entry> acc = new LinkedHashMap<>();
+        MappingAssembler.apply(acc,
+                List.of(new MappingAssembler.Row(s.instrument(), s.defaultId(), s.allowed(), false, s.patternConfig())),
+                WorldMappingOverrides.SOURCE_LABEL,
+                MappingAssembler.LegacyPolicy.NONE,
+                id -> AuraRegistry.getSourceById(id).map(p -> p.supports(s.tier())).orElse(null),
+                tierName(s.tier()),
+                WorldPatternSeed.currentSeed(),
+                EIServerConfig.defaultActivationPolicySafe(),
+                EIServerConfig.defaultGeneratedLengthSafe(),
+                report);
         problems.addAll(report.problems);
         return problems;
     }
@@ -317,16 +643,45 @@ public final class PerformanceCommands {
         MappingAssembler.Entry current = table(s.tier()).get(new ResourceLocation(s.instrument()));
         source.sendSuccess(() -> Component.literal("current: " + (current == null ? "(unmapped)"
                 : current.defaultId() + " " + current.allowed() + "  [" + current.source() + "]")).withStyle(ChatFormatting.GRAY), false);
-        source.sendSuccess(() -> Component.literal("staged:  " + s.defaultId() + " " + s.allowed())
+        source.sendSuccess(() -> Component.literal("staged:  " + s.defaultId() + " " + s.allowed()
+                        + (s.patternConfig().hasOverrides() ? " " + describePatternConfig(s) : ""))
                 .withStyle(ChatFormatting.AQUA), false);
         List<String> problems = validate(s);
         if (problems.isEmpty()) {
+            // Show resolved preview sequences when pattern invocation is active on the staged row.
+            ActivationPolicy effPol = s.patternConfig().effectivePolicy(EIServerConfig.defaultActivationPolicySafe());
+            if (effPol.requiresPattern() || s.patternConfig().hasOverrides()) {
+                NoteDomain dom = s.patternConfig().declaredDomain() != null
+                        ? s.patternConfig().declaredDomain()
+                        : NoteDomain.forInstrument(s.instrument(), s.tier());
+                PatternGenerator.GenerationResult gen = PatternGenerator.resolve(
+                        WorldPatternSeed.currentSeed(), tierName(s.tier()), s.instrument(), dom,
+                        s.allowed(), s.patternConfig(), effPol, EIServerConfig.defaultGeneratedLengthSafe());
+                if (gen instanceof PatternGenerator.GenerationResult.Ok ok && !ok.patterns().isEmpty()) {
+                    for (Map.Entry<String, List<String>> pe : ok.patterns().entrySet()) {
+                        source.sendSuccess(() -> Component.literal("  preview[" + pe.getKey() + "]: "
+                                + String.join(" → ", pe.getValue())).withStyle(ChatFormatting.DARK_AQUA), false);
+                    }
+                }
+            }
             source.sendSuccess(() -> clickable("[apply]", "/effectiveinstruments mapping apply", ChatFormatting.GREEN)
                     .append(" ").append(clickable("[discard]", "/effectiveinstruments mapping discard", ChatFormatting.GRAY)), false);
         } else {
             for (String p : problems) source.sendFailure(Component.literal("  " + p));
         }
         return problems.isEmpty() ? 1 : 0;
+    }
+
+    private static String describePatternConfig(Staged s) {
+        InstrumentPatternConfig p = s.patternConfig();
+        StringBuilder sb = new StringBuilder("{");
+        if (p.activationPolicy() != null) sb.append("policy=").append(p.activationPolicy()).append(' ');
+        if (p.unverifiedFallback() != null) sb.append("fallback=").append(p.unverifiedFallback()).append(' ');
+        if (p.hintVisibility() != null) sb.append("hints=").append(p.hintVisibility()).append(' ');
+        if (p.latchScope() != null) sb.append("latch=").append(p.latchScope()).append(' ');
+        if (!p.explicitPatterns().isEmpty()) sb.append("patterns=").append(p.explicitPatterns().keySet()).append(' ');
+        if (p.autoGenerate() != null) sb.append("autoGen=").append(p.autoGenerate().enabled());
+        return sb.toString().trim() + "}";
     }
 
     private static int mappingApply(CommandSourceStack source) {
@@ -337,11 +692,7 @@ public final class PerformanceCommands {
             for (String p : problems) source.sendFailure(Component.literal("  " + p));
             return 0;
         }
-        JsonObject row = new JsonObject();
-        row.addProperty("default", s.defaultId());
-        JsonArray allowed = new JsonArray();
-        for (String id : s.allowed()) allowed.add(id);
-        row.add("allowed", allowed);
+        JsonObject row = MappingAssembler.toJson(s.defaultId(), s.allowed(), s.patternConfig());
         try {
             WorldMappingOverrides.put(s.tier(), s.instrument(), row, source.getTextName());
         } catch (Exception e) {
@@ -389,16 +740,22 @@ public final class PerformanceCommands {
     }
 
     private static int mappingExport(CommandSourceStack source, BuffTier tier) {
+        boolean anyPatternOverrides = false;
+        for (MappingAssembler.Entry e : table(tier).entries().values()) {
+            if (e.patternConfig().hasOverrides()) {
+                anyPatternOverrides = true;
+                break;
+            }
+        }
         JsonObject root = new JsonObject();
-        root.addProperty("schemaVersion", 2);
+        root.addProperty("schemaVersion", anyPatternOverrides
+                ? AuraSchema.MAPPING_SUPPORTED_VERSION
+                : AuraSchema.MAPPING_VERSION);
         root.addProperty("_comment", "Exported by /effectiveinstruments mapping export. Place in "
                 + "data/<namespace>/effectiveinstruments/aura/" + kindDir(tier) + "/<file>.json");
         for (Map.Entry<ResourceLocation, MappingAssembler.Entry> e : table(tier).entries().entrySet()) {
-            JsonObject row = new JsonObject();
-            row.addProperty("default", e.getValue().defaultId());
-            JsonArray allowed = new JsonArray();
-            for (String id : e.getValue().allowed()) allowed.add(id);
-            row.add("allowed", allowed);
+            JsonObject row = MappingAssembler.toJson(
+                    e.getValue().defaultId(), e.getValue().allowed(), e.getValue().patternConfig());
             root.add(e.getKey().toString(), row);
         }
         Path out = source.getServer().getWorldPath(LevelResource.ROOT).resolve("effectiveinstruments").resolve("export")
@@ -519,7 +876,8 @@ public final class PerformanceCommands {
     @Nullable
     private static LivingEntity performerOf(CommandSourceStack source, Entity e) {
         if (e instanceof LivingEntity living && !(e instanceof ServerPlayer)
-                && PerformerRegistry.wrap(living, PerformerTier.STATIONARY).isPresent()) {
+                && (PerformerRegistry.wrap(living, PerformerTier.STATIONARY).isPresent()
+                        || PerformerRegistry.wrap(living, PerformerTier.MOBILE).isPresent())) {
             return living;
         }
         source.sendFailure(Component.translatable("command.effectiveinstruments.bard.not_performer"));
@@ -604,10 +962,26 @@ public final class PerformanceCommands {
                     + " (stationary rows " + WorldMappingOverrides.rowCount(BuffTier.STATIONARY)
                     + ", mobile rows " + WorldMappingOverrides.rowCount(BuffTier.MOBILE)
                     + ", undo history " + WorldMappingOverrides.historySize() + ")"), false);
+            int statPatterned = 0;
+            for (ResourceLocation id : InstrumentAuraMapping.table().entries().keySet()) {
+                if (AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, id).requiresPattern()) statPatterned++;
+            }
+            int mobPatterned = 0;
+            for (ResourceLocation id : MobileInstrumentAuraMapping.table().entries().keySet()) {
+                if (AuraRegistry.resolvedPatterns(BuffTier.MOBILE, id).requiresPattern()) mobPatterned++;
+            }
+            final int fStatPat = statPatterned, fMobPat = mobPatterned;
             s.sendSuccess(() -> Component.literal("presets=" + AuraRegistry.getAllPresets().size()
-                    + " stationary mappings=" + InstrumentAuraMapping.getMappingCount()
-                    + " mobile mappings=" + MobileInstrumentAuraMapping.getMappingCount()
+                    + " stationary mappings=" + InstrumentAuraMapping.getMappingCount() + " (" + fStatPat + " pattern)"
+                    + " mobile mappings=" + MobileInstrumentAuraMapping.getMappingCount() + " (" + fMobPat + " pattern)"
                     + " durability rows=" + InstrumentDurabilityConfig.getEntryCount()), false);
+            s.sendSuccess(() -> Component.literal("melodic invocation: defaultPolicy=" + EIServerConfig.defaultActivationPolicySafe()
+                    + " unverifiedFallback=" + EIServerConfig.unverifiedBackendPolicySafe()
+                    + " npcPolicy=" + EIServerConfig.npcPatternPolicySafe()
+                    + " seed=" + WorldPatternSeed.shortFingerprint()
+                    + " (persisted=" + WorldPatternSeed.isPersisted() + ")").withStyle(ChatFormatting.AQUA), false);
+            s.sendSuccess(() -> Component.literal("capabilities: " + BackendCapabilityMatrix.summaryLine())
+                    .withStyle(ChatFormatting.GRAY), false);
             s.sendSuccess(() -> Component.literal("problems=" + r.problems().size() + " notes=" + r.notes().size()
                     + " skipped=" + r.skipped().size()).withStyle(r.problems().isEmpty() ? ChatFormatting.GREEN : ChatFormatting.RED), false);
             for (String p : r.problems().subList(0, Math.min(15, r.problems().size()))) {

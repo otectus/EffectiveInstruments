@@ -57,8 +57,11 @@ public final class ImHookPlugin implements IMixinConfigPlugin {
                 reason = "absent";
             } else {
                 version = im.getMods().isEmpty() ? null : im.getMods().get(0).getVersion().toString();
-                Optional<String> failure = HookSignatures.verify(List.of(new Requirement(TARGET, Set.of("handle"),
-                        "(Lnet/minecraft/world/entity/player/Player;)V", null)), CLASS_FILES);
+                Optional<String> failure = HookSignatures.verify(List.of(
+                        new Requirement(TARGET, Set.of("handle"), "(Lnet/minecraft/world/entity/player/Player;)V", null),
+                        new Requirement(TARGET, Set.of("tone"), "()I", null),
+                        new Requirement(TARGET, Set.of("velocity"), "()I", null)
+                ), CLASS_FILES);
                 if (failure.isPresent()) reason = "signature mismatch: " + failure.get();
             }
         } catch (Throwable t) {

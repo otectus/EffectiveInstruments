@@ -41,7 +41,9 @@ final class CoreGameTests {
                 GameTestSupport.test("core", "off_mode_applies_nothing", 20, CoreGameTests::offMode),
                 GameTestSupport.test("core", "master_switch_blocks_application", 20, CoreGameTests::masterSwitch),
                 GameTestSupport.test("core", "ledger_overlap_keeps_survivor", 20, CoreGameTests::ledgerOverlap),
-                GameTestSupport.test("core", "ledger_leaves_stronger_outside_effect", 20, CoreGameTests::ledgerOutside));
+                GameTestSupport.test("core", "ledger_leaves_stronger_outside_effect", 20, CoreGameTests::ledgerOutside),
+                GameTestSupport.test("core", "melodic_api_and_world_overrides_contract", 60, CoreGameTests::melodicApiAndOverrides),
+                GameTestSupport.test("core", "npc_pattern_policy_and_prop_guards", 60, CoreGameTests::npcPatternPolicyAndPropGuards));
     }
 
     private static void shippedData(GameTestHelper helper) {
@@ -139,6 +141,226 @@ final class CoreGameTests {
         MobEffectInstance now = pig.getEffect(speed);
         helper.assertTrue(now != null && now.getAmplifier() == 2, "outside effect was touched");
         helper.succeed();
+    }
+
+    private static void melodicApiAndOverrides(GameTestHelper helper) {
+        ServerPlayer p = GameTestSupport.player(helper, "ei_melodic_api", 0, 0);
+        com.google.gson.JsonArray allowed = new com.google.gson.JsonArray();
+        allowed.add("zephyrs_blessing");
+        allowed.add("zephyrs_wrath");
+        Runnable cleanup = () -> {
+            AuraManager.onInstrumentClose(p);
+            try {
+                com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                        BuffTier.STATIONARY, LYRE.toString(), null, "gametest-cleanup");
+            } catch (java.io.IOException ignored) {}
+            AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+            GameTestSupport.logout(p);
+        };
+        try {
+            com.google.gson.JsonObject row = new com.google.gson.JsonObject();
+            row.addProperty("default", "zephyrs_blessing");
+            row.add("allowed", allowed);
+            row.addProperty("activationPolicy", "PATTERN_SELECTS_AURA");
+            com.google.gson.JsonObject pats = new com.google.gson.JsonObject();
+            com.google.gson.JsonArray bSeq = new com.google.gson.JsonArray();
+            bSeq.add("L1"); bSeq.add("M3"); bSeq.add("H5");
+            pats.add("zephyrs_blessing", bSeq);
+            com.google.gson.JsonArray wSeq = new com.google.gson.JsonArray();
+            wSeq.add("H7"); wSeq.add("M4"); wSeq.add("L2");
+            pats.add("zephyrs_wrath", wSeq);
+            row.add("patterns", pats);
+            com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                    BuffTier.STATIONARY, LYRE.toString(), row, "gametest");
+            AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+            AuraManager.onInstrumentOpen(p, new com.crims.effectiveinstruments.aura.InstrumentSession(
+                    LYRE, null, null, p.level().dimension()));
+        } catch (RuntimeException | Error | java.io.IOException e) {
+            cleanup.run();
+            throw new AssertionError("setup failed", e);
+        }
+
+        GameTestSupport.runTickSteps(helper, cleanup,
+                () -> {
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(p);
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    helper.assertTrue(st != null && st.getActiveAuraId() == null && st.isUnverifiedBlocked(),
+                            "legacy activity-only API must be blocked under REQUIRE_MANUAL_VERIFIED");
+                    helper.assertTrue(p.getActiveEffects().isEmpty(), "blocked unverified API applied effects");
+
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "L1"));
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "M3"));
+                    helper.assertTrue(st.patternMatchedCount(helper.getLevel().getGameTime()) == 0,
+                            "simultaneous distinct same-tick notes must reset as chord");
+                },
+                () -> com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                        p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "L1")),
+                () -> {
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "M3"));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    long t = helper.getLevel().getGameTime();
+                    helper.assertTrue(st.patternMatchedCount(t) == 2 && st.getActiveAuraId() == null,
+                            "partial 2/3 pattern must not activate early");
+                    helper.assertFalse(com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.RELEASE, "H5")),
+                            "RELEASE phase must never advance or count");
+                    helper.assertTrue(st.patternMatchedCount(t) == 2, "RELEASE changed matched note count");
+                },
+                () -> {
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "H5"));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    helper.assertTrue("zephyrs_blessing".equals(st.getActiveAuraId()),
+                            "completed L1-M3-H5 did not select zephyrs_blessing");
+                    AuraPreset blessing = AuraRegistry.getById("zephyrs_blessing").orElseThrow();
+                    if (!blessing.isSpell()) {
+                        helper.assertTrue(p.hasEffect(blessing.effects().get(0).effect()),
+                                "matched positive pattern did not apply effect");
+                    }
+                },
+                () -> com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                        p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "H7")),
+                () -> com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                        p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "M4")),
+                () -> {
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNotePlayed(
+                            p, new com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext(
+                                    LYRE, null, null, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.NotePhase.TAP, "L2"));
+                    AuraManager.PlayerAuraState st = AuraManager.getState(p.getUUID());
+                    helper.assertTrue("zephyrs_wrath".equals(st.getActiveAuraId()),
+                            "second pattern did not switch active aura to zephyrs_wrath");
+                    AuraPreset blessing = AuraRegistry.getById("zephyrs_blessing").orElseThrow();
+                    if (!blessing.isSpell()) {
+                        helper.assertFalse(p.hasEffect(blessing.effects().get(0).effect()),
+                                "switching aura via pattern must release previous EffectLedger contribution");
+                    }
+                    try {
+                        com.google.gson.JsonObject genRow = new com.google.gson.JsonObject();
+                        genRow.addProperty("default", "zephyrs_blessing");
+                        genRow.add("allowed", allowed);
+                        genRow.addProperty("activationPolicy", "PATTERN_SELECTS_AURA");
+                        com.google.gson.JsonObject genObj = new com.google.gson.JsonObject();
+                        genObj.addProperty("enabled", true);
+                        genObj.addProperty("length", 5);
+                        genRow.add("generatePatterns", genObj);
+                        com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                                BuffTier.STATIONARY, LYRE.toString(), genRow, "gametest");
+                        AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+                        List<String> seqBeforeReload = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, LYRE)
+                                .anyPatternFor("zephyrs_blessing");
+                        helper.assertTrue(seqBeforeReload != null && seqBeforeReload.size() == 5, "expected 5-note generated pattern");
+                        AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+                        List<String> seqAfterReload = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, LYRE)
+                                .anyPatternFor("zephyrs_blessing");
+                        helper.assertTrue(seqBeforeReload.equals(seqAfterReload),
+                                "generated pattern must stay identical across reload");
+                        com.crims.effectiveinstruments.data.WorldPatternSeed.reroll("gametest");
+                        AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+                        List<String> seqAfterReroll = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, LYRE)
+                                .anyPatternFor("zephyrs_blessing");
+                        helper.assertFalse(seqBeforeReload.equals(seqAfterReroll),
+                                "explicit seed reroll should produce a new generated pattern");
+                    } catch (java.io.IOException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+        );
+    }
+
+    private static void npcPatternPolicyAndPropGuards(GameTestHelper helper) {
+        Identifier goatHornId = Identifier.fromNamespaceAndPath("minecraft", "goat_horn");
+        var prevNpcPolicy = EIServerConfig.MELODIC_NPC_PATTERN_POLICY.get();
+        var allay = GameTestSupport.mob(helper, EntityType.ALLAY, 1, 0);
+        net.minecraft.world.item.ItemStack realHorn =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.GOAT_HORN);
+        Runnable cleanup = () -> {
+            EIServerConfig.MELODIC_NPC_PATTERN_POLICY.set(prevNpcPolicy);
+            AuraManager.onPlayerLogout(allay.getUUID());
+            allay.discard();
+            try {
+                com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                        BuffTier.STATIONARY, goatHornId.toString(), null, "gametest-cleanup");
+            } catch (java.io.IOException ignored) {}
+            AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+        };
+        try {
+            com.google.gson.JsonObject row = new com.google.gson.JsonObject();
+            row.addProperty("default", "zephyrs_blessing");
+            com.google.gson.JsonArray allowed = new com.google.gson.JsonArray();
+            allowed.add("zephyrs_blessing");
+            row.add("allowed", allowed);
+            row.addProperty("activationPolicy", "SELECTED_PATTERN");
+            com.google.gson.JsonObject pats = new com.google.gson.JsonObject();
+            com.google.gson.JsonArray seq = new com.google.gson.JsonArray();
+            seq.add("C4"); seq.add("E4");
+            pats.add("zephyrs_blessing", seq);
+            row.add("patterns", pats);
+            com.crims.effectiveinstruments.data.WorldMappingOverrides.put(
+                    BuffTier.STATIONARY, goatHornId.toString(), row, "gametest");
+            AuraRegistry.rebuild(AuraRegistry.ChangeReason.RELOAD);
+
+            net.minecraft.world.item.ItemStack propHorn =
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.GOAT_HORN);
+            net.minecraft.world.item.component.CustomData.update(
+                    net.minecraft.core.component.DataComponents.CUSTOM_DATA, propHorn,
+                    t -> t.putBoolean(com.crims.effectiveinstruments.compat.TemporaryPropFilter.SUITE_TEMPORARY_PROP_KEY, true));
+            allay.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, propHorn);
+            var wrappedProp = com.crims.effectiveinstruments.performer.PerformerRegistry.wrap(
+                    allay, com.crims.effectiveinstruments.performer.PerformerTier.STATIONARY).orElseThrow();
+            helper.assertTrue(wrappedProp.instrumentStack().isEmpty(),
+                    "temporary display prop must never resolve as playable NPC instrument");
+            helper.assertFalse(StationaryInstrumentNoteService.processNote(wrappedProp, propHorn),
+                    "temporary display prop must never process NPC notes");
+
+            allay.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, realHorn);
+            EIServerConfig.MELODIC_NPC_PATTERN_POLICY.set(
+                    com.crims.effectiveinstruments.melody.NpcPatternPolicy.REQUIRE_VERIFIED_EMITTER);
+            int maxHornDur = com.crims.effectiveinstruments.durability.InstrumentDurability.getMax(realHorn);
+            StationaryInstrumentNoteService.processNote(wrappedProp, realHorn);
+            AuraManager.PlayerAuraState blockedState = AuraManager.getState(allay.getUUID());
+            helper.assertTrue(blockedState == null || blockedState.getActiveAuraId() == null,
+                    "unverified NPC cue must be blocked under REQUIRE_VERIFIED_EMITTER");
+            helper.assertTrue(com.crims.effectiveinstruments.durability.InstrumentDurability.getCurrent(realHorn) == maxHornDur,
+                    "blocked unverified NPC cue must not charge durability");
+        } catch (RuntimeException | Error | java.io.IOException e) {
+            cleanup.run();
+            throw new AssertionError("NPC setup failed", e);
+        }
+
+        GameTestSupport.runTickSteps(helper, cleanup,
+                () -> {
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNpcNotePlayed(
+                            allay, realHorn, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext.held(
+                                    goatHornId, net.minecraft.world.InteractionHand.MAIN_HAND, "C4"));
+                    AuraManager.PlayerAuraState npcState = AuraManager.getState(allay.getUUID());
+                    helper.assertTrue(npcState != null
+                                    && npcState.patternMatchedCount(helper.getLevel().getGameTime()) == 1
+                                    && npcState.getActiveAuraId() == null,
+                            "1/2 NPC pattern must record 1 step and not activate early");
+                },
+                () -> {
+                    com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.notifyNpcNotePlayed(
+                            allay, realHorn, com.crims.effectiveinstruments.api.EffectiveInstrumentsAPI.VerifiedNoteContext.held(
+                                    goatHornId, net.minecraft.world.InteractionHand.MAIN_HAND, "E4"));
+                    AuraManager.PlayerAuraState npcState = AuraManager.getState(allay.getUUID());
+                    helper.assertTrue(npcState != null && "zephyrs_blessing".equals(npcState.getActiveAuraId()),
+                            "completed verified NPC cue C4->E4 must activate zephyrs_blessing");
+                }
+        );
     }
 
     private CoreGameTests() {}

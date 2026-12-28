@@ -35,7 +35,11 @@ public class PerformanceStatusS2CPacket implements CustomPacketPayload {
         /** The server switched auras off (general.enabled). */
         DISABLED,
         /** This instrument has no aura (no mapping and no choice, or its default is unusable). */
-        NO_AURA
+        NO_AURA,
+        /** 1.8.0: waiting for the ordered note pattern (notes = matched steps, threshold = pattern length). */
+        WAITING_PATTERN,
+        /** 1.8.0: pattern required, but current backend path is unverified/activity-only (e.g. autoplay). */
+        PATTERN_UNSUPPORTED
     }
 
     public final Phase phase;

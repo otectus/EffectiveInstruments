@@ -1,35 +1,33 @@
 package com.crims.effectiveinstruments.performer;
 
 import com.crims.effectiveinstruments.aura.MobileInstrumentAuraMapping;
+import com.crims.effectiveinstruments.compat.TemporaryPropFilter;
+import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler;
 import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesCompat;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 
 /**
  * Generic mobile-instrument stack lookup for any {@link LivingEntity} —
- * player or NPC. Phase 0 uses this from {@link PlayerPerformer#instrumentStack}
- * on the mobile path; future per-mod adapters call this directly when their
- * performer's mainhand is the canonical instrument slot.
- *
- * <p>Tries (in order):
- * <ol>
- *   <li>The IM-marked stack via {@link ImmersiveMelodiesCompat#findActivePlayingStack}
- *       (any stack with the {@code playing=true} NBT and a registered mobile mapping).</li>
- *   <li>Any held stack whose item id has a mobile mapping entry (screen-open path,
- *       free-play, NPC adapter goal-driven path).</li>
- * </ol>
- * <p>Returns {@link ItemStack#EMPTY} when no qualifying stack is found — never null.
+ * player or NPC. Resolves a player's exact session-bound stack first (handling
+ * dual identical hand stacks), then active IM playback stacks, then held mobile-
+ * mapped items while excluding temporary display props.
  */
 public final class MobileInstrumentLookup {
 
     public static ItemStack find(LivingEntity entity) {
+        if (entity instanceof ServerPlayer sp) {
+            ItemStack bound = ImmersiveMelodiesAuraHandler.boundPlayerStack(sp);
+            if (bound != null && !bound.isEmpty()) return bound;
+        }
         ImmersiveMelodiesCompat.HeldInstrument held = ImmersiveMelodiesCompat.findActivePlayingStack(entity);
         if (held != null) return held.stack();
 
         for (ItemStack stack : entity.getHandSlots()) {
-            if (stack.isEmpty()) continue;
+            if (stack.isEmpty() || TemporaryPropFilter.isTemporaryProp(stack)) continue;
             ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
             if (itemId == null) continue;
             if (MobileInstrumentAuraMapping.hasMapping(itemId)) return stack;

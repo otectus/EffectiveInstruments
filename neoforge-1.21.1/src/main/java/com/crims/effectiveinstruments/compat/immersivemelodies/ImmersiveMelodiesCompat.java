@@ -155,6 +155,15 @@ public final class ImmersiveMelodiesCompat {
         return !Boolean.FALSE.equals(playingVal);
     }
 
+    /** Returns the selected melody id stored on an IM stack, or {@code ""} when unset. */
+    public static String readMelodyId(ItemStack stack) {
+        if (stack.isEmpty()) return "";
+        DataComponentType<?> melodyType = resolveComponentType(MELODY_KEY);
+        if (melodyType == null) return "";
+        Object val = stack.get(melodyType);
+        return val == null ? "" : val.toString();
+    }
+
     /** Result of {@link #findActivePlayingStack}: the instrument's registry id and its backing stack. */
     public record HeldInstrument(ResourceLocation instrumentId, ItemStack stack) {}
 

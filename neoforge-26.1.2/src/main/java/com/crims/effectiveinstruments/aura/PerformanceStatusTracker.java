@@ -3,6 +3,8 @@ package com.crims.effectiveinstruments.aura;
 import com.crims.effectiveinstruments.compat.immersivemelodies.ImmersiveMelodiesAuraHandler;
 import com.crims.effectiveinstruments.config.EIServerConfig;
 import com.crims.effectiveinstruments.durability.InstrumentDurability;
+import com.crims.effectiveinstruments.melody.ActivationPolicy;
+import com.crims.effectiveinstruments.melody.ResolvedInstrumentPatterns;
 import com.crims.effectiveinstruments.network.EIPacketHandler;
 import com.crims.effectiveinstruments.network.packet.PerformanceStatusS2CPacket;
 import com.crims.effectiveinstruments.network.packet.PerformanceStatusS2CPacket.Phase;
@@ -18,11 +20,11 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 1.7.0 (handoff §8A): computes each player's own performance status — practising,
- * waiting for notes (with progress toward the threshold), active (with the number
- * of targets actually affected), suppressed mobile playback, broken instrument,
- * disabled — and sends it only when it changes (checked every 5 ticks). Also backs
- * {@code /effectiveinstruments status} for ordinary players. Server thread only.
+ * 1.7.0 / 1.8.0: computes each player's own performance status — practising,
+ * waiting for activity or ordered melodic pattern progress, unsupported autoplay
+ * on pattern-required instruments, active aura target counts, suppressed mobile
+ * playback, broken instrument, disabled — and sends it only when it changes.
+ * Server thread only.
  */
 public final class PerformanceStatusTracker {
 
@@ -51,31 +53,68 @@ public final class PerformanceStatusTracker {
         if (s != null && s.getSession() != null) {
             InstrumentSession session = s.getSession();
             Identifier inst = session.instrumentId();
-            String aura = s.getActiveAuraId();
-            boolean offensive = aura != null && AuraRegistry.getById(aura).map(AuraPreset::isOffensive).orElse(false);
+            String activeAura = s.getActiveAuraId();
+            boolean offensive = activeAura != null && AuraRegistry.getById(activeAura).map(AuraPreset::isOffensive).orElse(false);
             int notes = s.notesInWindow(now);
-            if (!enabled) return new PerformanceStatusS2CPacket(Phase.DISABLED, false, inst, aura, offensive, notes, threshold, 0);
+            if (!enabled) {
+                return new PerformanceStatusS2CPacket(Phase.DISABLED, false, inst, s.getDisplayedChoiceAuraId(), offensive, notes, threshold, 0);
+            }
             if (session.hand() != null) {
                 ItemStack stack = player.getItemInHand(session.hand());
                 if (InstrumentDurability.isBroken(stack)) {
-                    return new PerformanceStatusS2CPacket(Phase.BROKEN, false, inst, aura, offensive, notes, threshold, 0);
+                    return new PerformanceStatusS2CPacket(Phase.BROKEN, false, inst, s.getDisplayedChoiceAuraId(), offensive, notes, threshold, 0);
                 }
             }
             if (s.getMode() == SelectionMode.OFF) {
                 return new PerformanceStatusS2CPacket(Phase.PRACTICE, false, inst, null, false, notes, threshold, 0);
             }
-            if (aura == null) return new PerformanceStatusS2CPacket(Phase.NO_AURA, false, inst, null, false, notes, threshold, 0);
-            if (s.isActive(now)) {
-                return new PerformanceStatusS2CPacket(Phase.ACTIVE, false, inst, aura, offensive, notes, threshold,
+            if (s.isActive(now) && activeAura != null) {
+                return new PerformanceStatusS2CPacket(Phase.ACTIVE, false, inst, activeAura, offensive, notes, threshold,
                         EffectLedger.activeTargetCount(player.getUUID(), now));
             }
-            if (s.isInstrumentOpen() || GameClock.within(now, s.lastNoteTick(), AuraManager.noteWindow() + 1L)) {
-                return new PerformanceStatusS2CPacket(Phase.WAITING, false, inst, aura, offensive, notes, threshold, 0);
+            ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.STATIONARY, inst);
+            if (patCfg.requiresPattern()) {
+                int resetTicks = EIServerConfig.patternInactivityResetTicksSafe();
+                boolean recentPatternAttempt = s.lastPatternNoteTick() != GameClock.NEVER
+                        && GameClock.within(now, s.lastPatternNoteTick(), resetTicks + 1L);
+                if (s.isUnverifiedBlocked() && (s.isInstrumentOpen() || recentPatternAttempt)) {
+                    return new PerformanceStatusS2CPacket(Phase.PATTERN_UNSUPPORTED, false, inst,
+                            s.getResolvedSavedAuraId(), false, 0, 0, 0);
+                }
+                Map<String, java.util.List<String>> runnable = AuraRegistry.runnablePatternsForSession(
+                        BuffTier.STATIONARY, inst, s.getResolvedSavedAuraId());
+                if (patCfg.policy() == ActivationPolicy.SELECTED_PATTERN && s.getResolvedSavedAuraId() == null) {
+                    return new PerformanceStatusS2CPacket(Phase.NO_AURA, false, inst, null, false, 0, 0, 0);
+                }
+                if (runnable.isEmpty()) {
+                    return new PerformanceStatusS2CPacket(Phase.NO_AURA, false, inst, null, false, 0, 0, 0);
+                }
+                if (s.isInstrumentOpen() || recentPatternAttempt) {
+                    String targetAura = patCfg.policy() == ActivationPolicy.SELECTED_PATTERN
+                            ? s.getResolvedSavedAuraId()
+                            : s.patternExpectedAuraId(now);
+                    boolean targetOff = targetAura != null
+                            && AuraRegistry.getById(targetAura).map(AuraPreset::isOffensive).orElse(false);
+                    boolean showSteps = patCfg.hintVisibility().showsStepProgress();
+                    int matched = showSteps ? s.patternMatchedCount(now) : 0;
+                    int expectedLen = showSteps ? s.patternExpectedLength(now) : 0;
+                    return new PerformanceStatusS2CPacket(Phase.WAITING_PATTERN, false, inst, targetAura,
+                            targetOff, matched, expectedLen, 0);
+                }
+            } else {
+                if (activeAura == null) {
+                    return new PerformanceStatusS2CPacket(Phase.NO_AURA, false, inst, null, false, notes, threshold, 0);
+                }
+                if (s.isInstrumentOpen() || GameClock.within(now, s.lastNoteTick(), AuraManager.noteWindow() + 1L)) {
+                    return new PerformanceStatusS2CPacket(Phase.WAITING, false, inst, activeAura, offensive, notes, threshold, 0);
+                }
             }
         }
 
-        ImmersiveMelodiesAuraHandler.Status m = ImmersiveMelodiesAuraHandler.status(player.getUUID());
-        if (m != null && (m.screenOpen() || m.auraId() != null)) {
+        ImmersiveMelodiesAuraHandler.Status m = ImmersiveMelodiesAuraHandler.status(player.getUUID(), now);
+        if (m != null && (m.screenOpen() || m.auraId() != null || m.unverifiedBlocked()
+                || (m.lastPatternNoteTick() != GameClock.NEVER
+                        && GameClock.within(now, m.lastPatternNoteTick(), EIServerConfig.patternInactivityResetTicksSafe() + 1L)))) {
             Identifier inst = m.instrumentId();
             if (!enabled) return new PerformanceStatusS2CPacket(Phase.DISABLED, true, inst, m.auraId(), false, 0, 0, 0);
             if (m.suppressed()) return new PerformanceStatusS2CPacket(Phase.SUPPRESSED, true, inst, m.auraId(), false, 0, 0, 0);
@@ -88,6 +127,26 @@ public final class PerformanceStatusTracker {
                 return new PerformanceStatusS2CPacket(Phase.ACTIVE, true, inst, m.auraId(), offensive, 0, 0, m.targets());
             }
             String def = inst == null ? null : AuraRegistry.resolveChoice(BuffTier.MOBILE, inst, choice).auraId();
+            ResolvedInstrumentPatterns patCfg = AuraRegistry.resolvedPatterns(BuffTier.MOBILE, inst);
+            if (patCfg.requiresPattern()) {
+                if (m.unverifiedBlocked()) {
+                    return new PerformanceStatusS2CPacket(Phase.PATTERN_UNSUPPORTED, true, inst, def, false, 0, 0, 0);
+                }
+                Map<String, java.util.List<String>> runnable = AuraRegistry.runnablePatternsForSession(
+                        BuffTier.MOBILE, inst, def);
+                if ((patCfg.policy() == ActivationPolicy.SELECTED_PATTERN && def == null) || runnable.isEmpty()) {
+                    return new PerformanceStatusS2CPacket(Phase.NO_AURA, true, inst, null, false, 0, 0, 0);
+                }
+                String targetAura = patCfg.policy() == ActivationPolicy.SELECTED_PATTERN
+                        ? def : m.patternExpectedAuraId();
+                boolean targetOff = targetAura != null
+                        && AuraRegistry.getById(targetAura).map(AuraPreset::isOffensive).orElse(false);
+                boolean showSteps = patCfg.hintVisibility().showsStepProgress();
+                int matched = showSteps ? m.patternMatchedNotes() : 0;
+                int expectedLen = showSteps ? m.patternExpectedLength() : 0;
+                return new PerformanceStatusS2CPacket(Phase.WAITING_PATTERN, true, inst, targetAura,
+                        targetOff, matched, expectedLen, 0);
+            }
             return new PerformanceStatusS2CPacket(def == null ? Phase.NO_AURA : Phase.WAITING, true, inst, def, false, 0, 0, 0);
         }
         return new PerformanceStatusS2CPacket(Phase.IDLE, false, null, null, false, 0, threshold, 0);
